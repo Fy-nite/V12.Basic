@@ -96,8 +96,8 @@ namespace V12.Basic.Player
 
         /// <summary>
         /// Flat-mode climb: while anchored with no hand element, pushing forward
-        /// raises the virtual hand at this speed (m/s), so the hold pulls the
-        /// body up. XR ignores this and uses the tracked hand.
+        /// pulls the virtual hand DOWN toward the body at this speed (m/s), which
+        /// lifts the body. XR ignores this and uses the tracked hand.
         /// </summary>
         public float DesktopHaulSpeed { get; set; } = 1.6f;
 
@@ -106,7 +106,7 @@ namespace V12.Basic.Player
         /// hand is directly overhead, the servo parks the head on the rope, and
         /// the rope's own geometry fills the camera.
         /// </summary>
-        public float DesktopHandForward { get; set; } = 0.6f;
+        public float DesktopHandForward { get; set; } = 0.9f;
 
         private PlayerRigComponent? _rig;
         private PhysicsBodyComponent? _physics;
@@ -282,8 +282,11 @@ namespace V12.Basic.Player
             var body = _physics!.Body!;
             float yaw = _rig?.Body.Yaw ?? 0f;
             var forward = new Vector3(-MathF.Sin(yaw), 0f, -MathF.Cos(yaw));
+            // Hauling pulls the hand DOWN toward the body; the constraint then
+            // lifts the body to keep the hand on the hold.
+            float height = MathF.Max(0.4f, DesktopHandHeight - _desktopReach);
             return body.Position
-                   + new Vector3(0f, DesktopHandHeight + _desktopReach, 0f)
+                   + new Vector3(0f, height, 0f)
                    + forward * DesktopHandForward;
         }
 
