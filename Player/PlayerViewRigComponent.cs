@@ -273,8 +273,11 @@ public sealed class PlayerViewRigComponent : ComponentBase
         var bodyPosition = _bodyElement?.LocalTransform.Position ?? _rig.Body.Position;
 
         // A seated body carries the carrier's full orientation (a car's pitch and
-        // roll); a standing body is upright and only yaw turns it.
-        var rotation = _rig.Body.HasOrientation
+        // roll); a standing body is upright and only yaw turns it. XR is always
+        // yaw-only: the origin copies this rotation every frame, so any roll or
+        // pitch picked up by the physics capsule rolls the entire world (and the
+        // headset view) sideways.
+        var rotation = !_isXr && _rig.Body.HasOrientation
             ? _rig.Body.Orientation
             : Quaternion.CreateFromYawPitchRoll(_rig.Body.Yaw, 0f, 0f);
 
@@ -364,6 +367,7 @@ public sealed class PlayerViewRigComponent : ComponentBase
         // threshold. Accumulating keeps tracking jitter out while making slow
         // movement work.
         _roomScaleCarry += localDelta;
+
         if (_roomScaleCarry.LengthSquared() < 1e-6f)
             return;
 

@@ -67,6 +67,15 @@ public sealed class PlayerRigComponent : ComponentBase
     /// </summary>
     public Vector3 ExternalVelocity { get; set; }
 
+    /// <summary>
+    /// How much of the player's own input reaches the body this tick, 0..1.
+    /// 1 is normal control. Anchored climbing sets it low so the grab
+    /// constraint, not the stick, owns the body; a cutscene or a seat can do the
+    /// same. Jump is suppressed below 0.5 because "jump while hanging" is not a
+    /// move the player asked for.
+    /// </summary>
+    public float InputAuthority { get; set; } = 1f;
+
     /// <summary>The physics body behind the active step, when there is one.</summary>
     public PhysicsBodyComponent? PhysicsComponent => Owner?.GetComponent<PhysicsBodyComponent>();
 
@@ -286,6 +295,17 @@ public sealed class PlayerRigComponent : ComponentBase
         var intent = default(PlayerIntent);
         using (V12Profiler.BeginZone("Physics.PlayerRig.SampleInput", V12Profiler.Colors.Physics))
             InputSource?.Sample(context, ref intent);
+
+        // Authority is applied to the intent, before any mode sees it, so every
+        // motion mode yields the same way without knowing why.
+        if (InputAuthority < 1f)
+        {
+            float authority = Math.Clamp(InputAuthority, 0f, 1f);
+            intent.Move *= authority;
+            if (authority < 0.5f)
+                intent.Jump = false;
+        }
+
         Intent = intent;
 
         // Look is part of the local player. The mode turns the body; the rig keeps
