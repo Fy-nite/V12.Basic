@@ -1,4 +1,5 @@
 using System.Reflection;
+using V12.Basic;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
@@ -178,7 +179,44 @@ namespace V12.Bindings
                 }
             }
 
+            if (count > 0)
+                EnsureEngineSystems();
+
             return count;
+        }
+
+        /// <summary>
+        /// A pak that ships components almost always needs the engine's gameplay
+        /// systems too: physics, gravity, locomotion, scripts, pickups. Those are
+        /// registered by <see cref="BasicRegistry.RegisterAll"/>, which only a
+        /// gamepak used to call - so a scaffolded component-only pak silently ran
+        /// with no PhysicsService and the player rig fell back to the gravity-free
+        /// <see cref="Player.KinematicBodyStep"/> (no collisions, no gravity, no
+        /// forces). Register them here instead, guarded so a host or gamepak that
+        /// already did it is not double-registered.
+        /// </summary>
+        private static void EnsureEngineSystems()
+        {
+            var root = GameRoot.Instance;
+            if (root == null)
+                return;
+
+            // PhysicsService is the marker for "Basic systems are registered".
+            if (root.Registry.Get("PhysicsService") != null)
+                return;
+
+            try
+            {
+                BasicRegistry.RegisterAll(root);
+                GameRoot.Log.Information(
+                    "[CSharpComponents] Engine systems registered for component-only pak " +
+                    "(physics, gravity, locomotion, scripts, pickups).");
+            }
+            catch (Exception ex)
+            {
+                GameRoot.Log.Warning(ex,
+                    "[CSharpComponents] Could not register engine systems automatically");
+            }
         }
 
         /// <summary>Registers one component type. Returns false when the type is not a usable component.</summary>
