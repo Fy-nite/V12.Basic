@@ -54,6 +54,7 @@ public sealed class PlayerViewRigComponent : ComponentBase
 
     private bool _headSeeded;
     private Vector3 _lastHeadLocal;
+    private Vector3 _roomScaleCarry;
     private bool _hasXr;
     private bool _isXr;
     private bool _handsScanned;
@@ -338,6 +339,7 @@ public sealed class PlayerViewRigComponent : ComponentBase
         if (_head == null || _rig == null)
         {
             _headSeeded = false;
+            _roomScaleCarry = Vector3.Zero;
             return;
         }
 
@@ -346,6 +348,7 @@ public sealed class PlayerViewRigComponent : ComponentBase
         {
             _headSeeded = true;
             _lastHeadLocal = headLocal;
+            _roomScaleCarry = Vector3.Zero;
             return;
         }
 
@@ -355,11 +358,20 @@ public sealed class PlayerViewRigComponent : ComponentBase
             headLocal.Z - _lastHeadLocal.Z);
         _lastHeadLocal = headLocal;
 
-        if (localDelta.LengthSquared() < 1e-6f)
+        // Carry sub-threshold movement instead of dropping it. Discarding each
+        // small frame delta put a hard speed floor on room-scale walking: lean
+        // slowly and the body never moved until the per-tick delta cleared the
+        // threshold. Accumulating keeps tracking jitter out while making slow
+        // movement work.
+        _roomScaleCarry += localDelta;
+        if (_roomScaleCarry.LengthSquared() < 1e-6f)
             return;
 
+        var delta = _roomScaleCarry;
+        _roomScaleCarry = Vector3.Zero;
+
         var rotation = Quaternion.CreateFromYawPitchRoll(_rig.Body.Yaw, 0f, 0f);
-        _rig.AddTrackedOffset(Vector3.Transform(localDelta, rotation));
+        _rig.AddTrackedOffset(Vector3.Transform(delta, rotation));
     }
 
     public override IWorldElement BuildUI() => new Element();
