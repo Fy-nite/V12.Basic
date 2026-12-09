@@ -15,6 +15,7 @@ namespace V12.Basic.Components
         private bool         _isLocalControlled    = true;
         private InputMethods _preferredInputMethod = InputMethods.Auto;
         private IWorldElement? _camera;
+        private bool _cameraCreatedByMe;
         private float _moveSpeed        = 4f;
         private float _sprintMultiplier = 1.9f;
         private float _jumpStrength     = 6f;
@@ -151,23 +152,27 @@ namespace V12.Basic.Components
             {
                 IsXrMode = true;
                 _camera = null;
+                _cameraCreatedByMe = false;
                 CacheXrChildren();
             }
             else
             {
                 _camera = worldElement.FindChildByName("PlayerCamera3D");
+                _cameraCreatedByMe = false;
                 if (_camera == null)
                 {
-                    _camera = new Element { Name = "PlayerCamera3D", Active = true };
-                    _camera.AddComponent(new CameraComponent { Active = true, IsCurrent = true, FarClip = 5000f });
-                    _camera.AddComponent(new AudioListenerComponent { Active = true });
-                    _camera.LocalTransform = new TRS
-                    {
-                        Position = new Vector3(0, 1.7f, 0),
-                        Rotation = Quaternion.Identity,
-                        Scale = Vector3.One
-                    };
+                    _camera = CreateCamera();
+                    _cameraCreatedByMe = true;
                     worldElement.AddChild(_camera);
+                }
+
+                // WorldML attaches components before parsing nested elements,
+                // so an authored PlayerCamera3D lands after OnAttach. Adopt it
+                // on arrival instead of stacking a second camera beside it.
+                if (worldElement is Element ownerElement)
+                {
+                    ownerElement.ChildAdded -= OnOwnerChildAdded;
+                    ownerElement.ChildAdded += OnOwnerChildAdded;
                 }
             }
         }
@@ -178,9 +183,44 @@ namespace V12.Basic.Components
             _actions = null;
             _input = null;
 
+            if (worldElement is Element ownerElement)
+                ownerElement.ChildAdded -= OnOwnerChildAdded;
             _camera = null;
+            _cameraCreatedByMe = false;
 
             base.OnDetach(worldElement);
+        }
+
+        private static Element CreateCamera()
+        {
+            var camera = new Element { Name = "PlayerCamera3D", Active = true };
+            camera.AddComponent(new CameraComponent { Active = true, IsCurrent = true, FarClip = 5000f });
+            camera.AddComponent(new AudioListenerComponent { Active = true });
+            camera.LocalTransform = new TRS
+            {
+                Position = new Vector3(0, 1.7f, 0),
+                Rotation = Quaternion.Identity,
+                Scale = Vector3.One
+            };
+            return camera;
+        }
+
+        private void OnOwnerChildAdded(IWorldElement child)
+        {
+            if (Owner == null || _camera == null || ReferenceEquals(child, _camera)) return;
+            if (!string.Equals(child.Name, "PlayerCamera3D", StringComparison.OrdinalIgnoreCase)) return;
+
+            if (_cameraCreatedByMe)
+            {
+                var mine = _camera;
+                _camera = child;
+                _cameraCreatedByMe = false;
+                Owner.RemoveChild(mine);
+            }
+            else
+            {
+                Owner.RemoveChild(child);
+            }
         }
 
         private void CacheXrChildren()

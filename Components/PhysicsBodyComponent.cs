@@ -1,11 +1,14 @@
 using System;
 using System.Numerics;
+using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
+using V12.Basic.Launcher;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
 using V12.Core.Interfaces.Physics;
 using V12.Core.Networking;
+using V12.Core.Persistence;
 
 namespace V12.Basic.Components
 {
@@ -15,7 +18,7 @@ namespace V12.Basic.Components
     /// relative to its parent, so keep simulated bodies at the world root.
     /// </summary>
     [ComponentEntry("PHYSICS", "Physics Body", SortOrder = 3, Icon = "atom")]
-    public class PhysicsBodyComponent : ComponentBase, IFloatingOriginAware
+    public class PhysicsBodyComponent : ComponentBase, IFloatingOriginAware, ISocketPhysics, IComponentSaveState
     {
         /// <summary>
         /// The runtime physics body instance, provided by the active physics backend.
@@ -43,6 +46,14 @@ namespace V12.Basic.Components
 
         /// <summary>Gravity multiplier used when no <see cref="RigidBodyComponent"/> is present.</summary>
         public float GravityScale { get; set; } = 1f;
+
+        /// <summary>
+        /// Distance of the ground probe that feeds <c>IPhysicsBody.IsOnFloor</c>.
+        /// Zero keeps the backend default (character controllers probe half their
+        /// height plus 0.15m; dynamic bodies do not probe). Set it on a dynamic
+        /// character capsule so jumping and platform carry can read grounded state.
+        /// </summary>
+        public float GroundProbeDistance { get; set; }
 
         /// <summary>
         /// When true, a top-level kinematic body is driven as continuous motion:
@@ -78,6 +89,43 @@ namespace V12.Basic.Components
                 else _pendingVelocity = value;
             }
         }
+
+        public void SaveState(BsonDocument state)
+        {
+            var linear = Body?.LinearVelocity ?? _pendingVelocity;
+            if (linear != Vector3.Zero)
+                state["LinearVelocity"] = Vector(linear);
+
+            var angular = Body?.AngularVelocity ?? Vector3.Zero;
+            if (angular != Vector3.Zero)
+                state["AngularVelocity"] = Vector(angular);
+        }
+
+        public void LoadState(BsonDocument state)
+        {
+            if (state.TryGetValue("LinearVelocity", out var linear) && linear.IsBsonDocument)
+            {
+                float x = (float)linear["X"].ToDouble();
+                float y = (float)linear["Y"].ToDouble();
+                float z = (float)linear["Z"].ToDouble();
+                LinearVelocity = new Vector3(x, y, z);
+            }
+
+            if (state.TryGetValue("AngularVelocity", out var angular) && angular.IsBsonDocument && Body is not null)
+            {
+                float x = (float)angular["X"].ToDouble();
+                float y = (float)angular["Y"].ToDouble();
+                float z = (float)angular["Z"].ToDouble();
+                AngularVelocity = new Vector3(x, y, z);
+            }
+        }
+
+        private static BsonDocument Vector(Vector3 value) => new()
+        {
+            ["X"] = value.X,
+            ["Y"] = value.Y,
+            ["Z"] = value.Z,
+        };
 
         /// <summary>Applies a velocity written before the backend body existed.</summary>
         internal void ApplyPendingVelocity()
@@ -130,6 +178,113 @@ namespace V12.Basic.Components
         [BsonIgnore]
         public bool IsReplicated { get; set; }
 
+        /// <summary>
+        /// True while an occupant (a seat, a cutscene, a scripted mount) owns the
+        /// element pose. Suspension destroys the backend body so a housed player
+        /// capsule cannot push its carrier, and the physics system skips the
+        /// element until <see cref="ResumeSimulation"/> recreates the body from
+        /// the element transform.
+        /// </summary>
+        [BsonIgnore]
+        public bool SimulationSuspended { get; private set; }
+
+        /// <summary>
+        /// Stops simulating this body and releases it. The element pose is then
+        /// written by whatever suspended it (a seat). Idempotent; safe to call
+        /// from a component tick that runs before the physics step.
+        /// </summary>
+        public void SuspendSimulation()
+        {
+            if (SimulationSuspended)
+                return;
+
+            SimulationSuspended = true;
+            ReleaseBody();
+        }
+
+        /// <summary>
+        /// Resumes simulation. The backend body is recreated on the next physics
+        /// tick from the element's current transform, collider and rigid-body
+        /// settings, so place the element at the desired pose first.
+        /// </summary>
+        public void ResumeSimulation()
+        {
+            SimulationSuspended = false;
+        }
+
+        private void ReleaseBody()
+        {
+            if (Body is null)
+                return;
+
+            try
+            {
+                GameRoot.Instance?.Registry.Get<IPhysicsBackend>()?.DestroyBody(Body);
+            }
+            catch
+            {
+                // Teardown must not throw: the backend may already be gone.
+            }
+
+            Body = null;
+        }
+
+        [BsonIgnore] private bool _socketSuspended;
+        [BsonIgnore] private bool _socketWasKinematic;
+        [BsonIgnore] private float _socketGravityScale = 1f;
+
+        /// <summary>True while a socket owns this element's pose.</summary>
+        [BsonIgnore]
+        public bool IsSocketSuspended => _socketSuspended;
+
+        /// <summary>
+        /// Socket suspension: keep the collider alive so the item stays
+        /// ray-hittable and grabbable, but stop gravity and simulation while it
+        /// sits in the socket. The serialized body settings are never mutated, so
+        /// saving the world while an item is socketed cannot bake the suspended
+        /// state into the scene.
+        /// </summary>
+        public void OnSocketInserted(SocketComponent socket)
+        {
+            if (_socketSuspended)
+                return;
+
+            _socketSuspended = true;
+            _socketGravityScale = Body?.GravityScale ?? GravityScale;
+
+            if (Body != null)
+            {
+                _socketWasKinematic = !Body.IsDynamic;
+                Body.SetKinematic(true);
+                Body.GravityScale = 0f;
+                Body.LinearVelocity = Vector3.Zero;
+                Body.AngularVelocity = Vector3.Zero;
+
+                var pose = Owner?.WorldTransform ?? Matrix4x4.Identity;
+                if (Matrix4x4.Decompose(pose, out _, out var rotation, out var position))
+                {
+                    Body.Position = position;
+                    Body.Rotation = rotation == default ? Quaternion.Identity : rotation;
+                }
+            }
+        }
+
+        public void OnSocketEjected(SocketComponent socket)
+        {
+            if (!_socketSuspended)
+                return;
+
+            _socketSuspended = false;
+
+            if (Body != null)
+            {
+                Body.SetKinematic(_socketWasKinematic);
+                Body.GravityScale = _socketGravityScale;
+                Body.LinearVelocity = Vector3.Zero;
+                Body.AngularVelocity = Vector3.Zero;
+            }
+        }
+
         public PhysicsBodyComponent() { }
 
         /// <summary>
@@ -139,20 +294,7 @@ namespace V12.Basic.Components
         /// </summary>
         public override void OnDetach(IWorldElement worldElement)
         {
-            if (Body is not null)
-            {
-                try
-                {
-                    GameRoot.Instance?.Registry.Get<IPhysicsBackend>()?.DestroyBody(Body);
-                }
-                catch
-                {
-                    // Teardown must not throw: the simulation may already be gone.
-                }
-
-                Body = null;
-            }
-
+            ReleaseBody();
             base.OnDetach(worldElement);
         }
 

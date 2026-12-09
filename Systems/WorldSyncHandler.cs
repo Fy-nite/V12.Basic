@@ -1,3 +1,5 @@
+using V12.Core.Diagnostics;
+
 namespace V12.Core.Systems
 {
 
@@ -43,6 +45,8 @@ public class WorldSyncHandler
 
     public void HandleWorldSync(MessageDTO message, bool debugMode)
     {
+        using var _zone = V12Profiler.BeginZone("Basic.WorldSync.HandleWorldSync", V12Profiler.Colors.Runtime);
+
         var received = AncientCompressor.Decompress<World>(message.Message);
 
         // Preserve the local world by naming the server world differently
@@ -322,6 +326,8 @@ public class WorldSyncHandler
     /// </summary>
     public void HandleWorldDelta(MessageDTO message)
     {
+        using var _zone = V12Profiler.BeginZone("Basic.WorldSync.HandleWorldDelta", V12Profiler.Colors.Runtime);
+
         WorldDeltaDTO delta = null;
         try { delta = AncientCompressor.Decompress<WorldDeltaDTO>(message.Message); }
         catch (Exception ex) { Log.Error($"[Network] Failed to deserialize WorldDelta: {ex.Message}"); }

@@ -5,6 +5,7 @@ using V12.Basic.Components;
 using V12.Basic.Scene;
 using V12.Components;
 using V12.Core.Core.Interfaces;
+using V12.Core.Diagnostics;
 using V12.Core.Interfaces.Physics;
 using V12.Core.Interfaces.Renderer;
 
@@ -43,37 +44,63 @@ namespace V12.Core.Systems
         {
             if (_physics == null) return;
 
+            using var _zone = V12Profiler.BeginZone("Physics.Locomotion.Update", V12Profiler.Colors.Physics);
+
             // Step physics before reading body state. Backends that advance
             // themselves (AutoStep) are skipped.
             if (!_physics.AutoStep)
-                _physics.Step(deltaTime);
+            {
+                using (V12Profiler.BeginZone("Physics.Locomotion.Step", V12Profiler.Colors.Physics))
+                    _physics.Step(deltaTime);
+            }
 
             // Process every hydrated session. A client's world is not in
             // ActiveWorlds, but it still needs bodies: dynamic ones for the
             // elements it simulates, kinematic followers for everything else.
-            foreach (var session in _gameRoot.WorldManager.Sessions)
+            using (V12Profiler.BeginZone("Physics.Locomotion.SyncWorlds", V12Profiler.Colors.Physics))
             {
-                if (!session.Applied.Hydrated) continue;
+                foreach (var session in _gameRoot.WorldManager.Sessions)
+                {
+                    if (!session.Applied.Hydrated) continue;
 
-                bool active = session.Applied.Simulated;
-                bool replica = !active
-                    && session.Authority == WorldAuthority.Remote
-                    && session.SimulateRemoteWorld;
-                if (!active && !replica) continue;
+                    bool active = session.Applied.Simulated;
+                    bool replica = !active
+                        && session.Authority == WorldAuthority.Remote
+                        && session.SimulateRemoteWorld;
+                    if (!active && !replica) continue;
 
-                var world = session.World;
-                if (!world.TickingEnabled) continue;
-                ProcessWorld(world, session, deltaTime);
+                    var world = session.World;
+                    if (!world.TickingEnabled) continue;
+                    ProcessWorld(world, session, deltaTime);
+                }
             }
         }
 
         private void ProcessWorld(World world, WorldSession session, float deltaTime)
         {
+            using var _zone = V12Profiler.BeginZone("Physics.Locomotion.ProcessWorld", V12Profiler.Colors.Physics);
+            int bodyCount = 0;
+
             foreach (var element in world.Enumerate())
             {
                 var bodyComp = element.GetComponent<PhysicsBodyComponent>();
                 if (bodyComp == null)
                     continue;
+                bodyCount++;
+
+                // An occupant owns the pose: the body was released on suspend and
+                // must not be recreated until the seat releases the element.
+                if (bodyComp.SimulationSuspended)
+                {
+                    if (bodyComp.Body != null)
+                    {
+                        _physics!.DestroyBody(bodyComp.Body);
+                        bodyComp.Body = null;
+                    }
+
+                    _airStates.Remove(element.Id);
+                    continue;
+                }
 
                 // Authority is per element and can change at runtime (grab,
                 // release, reclaim). Rebuild the body when the role flips rather
@@ -140,6 +167,41 @@ namespace V12.Core.Systems
                 var rigid = element.GetComponent<RigidBodyComponent>();
                 var bodyType = ResolveBodyType(bodyComp, loco, rigid, element);
 
+                // A socket owns this element's pose. Keep a collidable body so the
+                // item can still be aimed at and grabbed, but do not simulate it
+                // or let its transform drive the socket.
+                if (bodyComp.IsSocketSuspended)
+                {
+                    var lt = element.LocalTransform;
+                    if (bodyComp.Body == null)
+                    {
+                        var collider = element.GetComponent<ColliderComponent>();
+                        var shape = collider?.Shape ?? MeshShape.Box;
+                        var size = collider != null
+                            ? new Vector3(collider.Width, collider.Height, collider.Depth)
+                            : new Vector3(1f, 2f, 1f);
+                        var desc = new PhysicsBodyDesc(
+                            lt.Position,
+                            lt.Rotation == default ? Quaternion.Identity : lt.Rotation,
+                            shape, size,
+                            mass: 1f,
+                            type: PhysicsBodyType.Kinematic,
+                            isTrigger: collider?.IsTrigger ?? false,
+                            gravityScale: 0f);
+                        if (shape == MeshShape.Custom)
+                            desc.Mesh = FindColliderMesh(element);
+                        bodyComp.Body = _physics.CreateBody(desc);
+                    }
+                    else
+                    {
+                        bodyComp.Body.Position = lt.Position;
+                        bodyComp.Body.Rotation =
+                            lt.Rotation == default ? Quaternion.Identity : lt.Rotation;
+                    }
+
+                    continue;
+                }
+
                 // Create a physics body for every element with a PhysicsBodyComponent,
                 // regardless of whether it also has a LocomotionComponent.
                 if (bodyComp.Body == null)
@@ -160,7 +222,8 @@ namespace V12.Core.Systems
                         linearDamping: rigid?.LinearDamping ?? 0f,
                         angularDamping: rigid?.AngularDamping ?? 0f,
                         canSleep: rigid?.CanSleep ?? true,
-                        lockRotation: bodyComp.LockRotation);
+                        lockRotation: bodyComp.LockRotation,
+                        groundProbeDistance: bodyComp.GroundProbeDistance);
                     if (shape == MeshShape.Custom)
                         desc.Mesh = FindColliderMesh(element);
                     bodyComp.Body = _physics.CreateBody(desc);
@@ -302,6 +365,9 @@ namespace V12.Core.Systems
                     }
                 }
             }
+
+            if (V12Profiler.IsEnabled)
+                _zone.SetText($"{bodyCount} bodies");
         }
 
         /// <summary>

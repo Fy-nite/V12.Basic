@@ -34,6 +34,7 @@ namespace V12.Basic.Components.Origami
     {
         public override string Name => "DockSpace";
         public override string Description => "Origami dock space (draggable, tabbed, splittable panels)";
+        public override bool AffectsUi => true;
 
         /// <summary>Stable id used to keep the dock layout across frames / saves.</summary>
         public string DockSpaceId { get; set; } = "dock";
@@ -46,6 +47,13 @@ namespace V12.Basic.Components.Origami
 
         /// <summary>Inset applied around the dock area, in pixels.</summary>
         public float DockPadding { get; set; } = 0f;
+
+        /// <summary>Reserve space at the top of the screen (menu bar / toolbar).</summary>
+        public float InsetTop { get; set; }
+        /// <summary>Reserve space at the bottom of the screen (status bar).</summary>
+        public float InsetBottom { get; set; }
+        public float InsetLeft { get; set; }
+        public float InsetRight { get; set; }
 
         /// <summary>Dock area in pixels. 0 = fill the canvas.</summary>
         public float Width { get; set; }
@@ -68,6 +76,7 @@ namespace V12.Basic.Components.Origami
     {
         public override string Name => "DockPanel";
         public override string Description => "Panel inside an Origami dock space";
+        public override bool AffectsUi => true;
 
         /// <summary>Tab caption.</summary>
         public string Title { get; set; } = "Panel";

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using MongoDB.Bson.Serialization.Attributes;
 using V12.Basic.Components;
+using V12.Basic.Scene;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
@@ -23,7 +24,7 @@ namespace V12.Basic.Player;
 /// Movement speed is shaped by an ADSR envelope (attack, decay, sustain,
 /// release), giving the player weight without changing physics response.
 /// </summary>
-[ComponentEntry("GAMEPLAY", "Player Motor", SortOrder = 5, Icon = "person-running")]
+[ComponentEntry("GAMEPLAY", "Player Motor", SortOrder = 5, Icon = "person-running", ExclusiveGroup = "PlayerMotion")]
 public sealed class PlayerMotorComponent : ComponentBase
 {
     // ── Movement ────────────────────────────────────────────────────────────
@@ -40,6 +41,14 @@ public sealed class PlayerMotorComponent : ComponentBase
     /// controllers report 0.15-0.2 at rest, which is enough to yaw the whole
     /// rig if the threshold is too low.</summary>
     public float TurnDeadzone { get; set; } = 0.22f;
+
+    /// <summary>Rest noise ignored on the desktop right stick. Without this a
+    /// drifting stick yaws the player forever.</summary>
+    public float LookDeadzone { get; set; } = 0.15f;
+
+    /// <summary>Rest noise ignored on the left stick. The host applies the same
+    /// threshold before publishing its named pad axes.</summary>
+    public float MoveDeadzone { get; set; } = 0.15f;
 
     /// <summary>Desktop camera height above the floor rig.</summary>
     public float EyeHeight { get; set; } = 1.6f;
@@ -271,7 +280,8 @@ public sealed class PlayerMotorComponent : ComponentBase
             }
             else
             {
-                _bodyElement = _owner.GetRoot().FindChildByNameRecursive(BodyElementName);
+                _bodyElement = _owner.GetRoot().FindChildByNameRecursive(BodyElementName)
+                               ?? _root?.GetWorldForElement(_owner)?.Find(BodyElementName);
             }
         }
 
@@ -375,8 +385,13 @@ public sealed class PlayerMotorComponent : ComponentBase
         _yaw -= _actions.GetAxis("LookX") * KeyLookSpeed * deltaTime;
         _pitch -= _actions.GetAxis("LookY") * KeyLookSpeed * deltaTime;
 
-        _yaw -= _actions.GetAxis("StickLookX") * StickLookSpeed * deltaTime;
-        _pitch -= _actions.GetAxis("StickLookY") * StickLookSpeed * deltaTime;
+        float stickX = _actions.GetAxis("StickLookX");
+        float stickY = _actions.GetAxis("StickLookY");
+        if (MathF.Abs(stickX) < LookDeadzone) stickX = 0f;
+        if (MathF.Abs(stickY) < LookDeadzone) stickY = 0f;
+
+        _yaw -= stickX * StickLookSpeed * deltaTime;
+        _pitch -= stickY * StickLookSpeed * deltaTime;
         _pitch = Math.Clamp(_pitch, -1.15f, 1.15f);
     }
 
@@ -405,6 +420,11 @@ public sealed class PlayerMotorComponent : ComponentBase
 
         _moveX = Math.Clamp(_actions.GetAxis("MoveX"), -1f, 1f);
         _moveZ = Math.Clamp(_actions.GetAxis("MoveZ"), -1f, 1f);
+
+        // Rest noise on a pad: a drift below the threshold must read as no input,
+        // or the floor rig slowly walks on its own.
+        if (MathF.Abs(_moveX) < MoveDeadzone) _moveX = 0f;
+        if (MathF.Abs(_moveZ) < MoveDeadzone) _moveZ = 0f;
 
         Vector3 forward = _isXr && _head != null
             ? HorizontalForward(_head)

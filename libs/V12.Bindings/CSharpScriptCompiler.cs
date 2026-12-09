@@ -355,6 +355,13 @@ namespace V12.Bindings
                 string full = Path.GetFullPath(path);
                 if (!seen.Add(full)) return;
 
+                // CreateFromFile validates lazily, so a native DLL beside the
+                // host (coreclr, assimp, msquic …) would be accepted here and
+                // then fail the whole compile with CS0009. Read the manifest
+                // first and skip anything that is not a managed assembly.
+                try { _ = System.Reflection.AssemblyName.GetAssemblyName(full); }
+                catch { return; }
+
                 try { byLocation[full] = MetadataReference.CreateFromFile(full); }
                 catch { /* unreadable: skip it rather than fail the whole compile */ }
             }

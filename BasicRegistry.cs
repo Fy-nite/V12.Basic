@@ -15,6 +15,20 @@ namespace V12.Basic
             var physics = new V12.Physics.PhysicsService();
             gameRoot.Registry.Register("PhysicsService", physics);
 
+            // Constructed tools live here; the active one is still owned by a
+            // single ToolComponent, so this is a factory, not a mode registry.
+            var toolFactory = new V12.Basic.Tools.ToolFactory();
+            toolFactory.Register("world-editor", () => new V12.Basic.Tools.WorldEditorTool());
+            gameRoot.Registry.Register("ToolFactory", toolFactory);
+
+            // Shared editing state: one selection and one local undo history.
+            gameRoot.Registry.Register("SelectionService", new V12.Basic.Tools.SelectionService());
+            gameRoot.Registry.Register("CommandHistory", new V12.Basic.Commands.CommandHistory());
+
+            // Media items register their metadata here; the codex and terminal
+            // read one shared library instead of scanning the world.
+            gameRoot.Registry.Register("MediaCatalog", new V12.Basic.Launcher.MediaCatalog());
+
             gameRoot.Registry.Register("LocomotionSystem", new V12.Core.Systems.LocomotionSystem(gameRoot));
             gameRoot.Registry.Register("PhysicsLocomotionSystem", new V12.Core.Systems.PhysicsLocomotionSystem(gameRoot));
             gameRoot.Registry.Register("ScriptSystem", new V12.Core.Systems.ScriptSystem(gameRoot));

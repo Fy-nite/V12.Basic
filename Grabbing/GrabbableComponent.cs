@@ -22,6 +22,10 @@ namespace V12.Basic.Grabbing
         public override string Name => "Grabbable";
         public override string Description => "Allows a grabber to pick this body up";
 
+        /// <summary>True while a grabber is holding this item. Read-only runtime
+        /// state so sockets and other systems do not steal a held item.</summary>
+        public bool IsHeld { get; private set; }
+
         /// <summary>When false the body ignores grab attempts without being removed.</summary>
         public bool CanGrab
         {
@@ -67,13 +71,17 @@ namespace V12.Basic.Grabbing
         /// <summary>Raised after a grabber lets go. Not serialized.</summary>
         public event Action<GrabberComponent, IWorldElement>? Released;
 
+        internal void SetHeld(bool held) => IsHeld = held;
+
         internal void NotifyGrabbed(GrabberComponent grabber, IWorldElement element)
         {
+            IsHeld = true;
             try { Grabbed?.Invoke(grabber, element); } catch { }
         }
 
         internal void NotifyReleased(GrabberComponent grabber, IWorldElement element)
         {
+            IsHeld = false;
             try { Released?.Invoke(grabber, element); } catch { }
         }
     }

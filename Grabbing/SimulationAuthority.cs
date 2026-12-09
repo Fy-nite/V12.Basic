@@ -4,13 +4,14 @@ using V12.Core.Core.Interfaces;
 namespace V12.Basic.Grabbing
 {
     /// <summary>
-    /// Client-side helper for grabbing replicated elements. The host is the
-    /// authority even for a grabbed object: the client asks to become the
-    /// element's simulating user, and the host either grants it (first claim wins)
-    /// or ignores it. A granted element ticks, steps and replicates on the
-    /// grabbing client; on release the host takes it back.
+    /// Client-side helper for taking a replicated element: a grab, a driven
+    /// vehicle, a worn tool. The host is the authority even for an object a
+    /// player is using: the client asks to become the element's simulating user,
+    /// and the host either grants it (first claim wins) or ignores it. A granted
+    /// element ticks, steps and replicates on the using client; on release the
+    /// host takes it back.
     /// </summary>
-    internal static class SimulationAuthority
+    public static class SimulationAuthority
     {
         public static WorldSession? SessionFor(GameRoot root, IWorldElement element)
         {
@@ -21,6 +22,16 @@ namespace V12.Basic.Grabbing
 
         public static NetworkWorldLink? LinkFor(GameRoot root, IWorldElement element)
             => SessionFor(root, element)?.Link as NetworkWorldLink;
+
+        /// <summary>
+        /// True when this peer currently simulates <paramref name="element"/>.
+        /// A solo or hosted world with no session simulates everything.
+        /// </summary>
+        public static bool IsLocalSimulator(GameRoot root, IWorldElement element)
+        {
+            var session = SessionFor(root, element);
+            return session is null || session.IsSimulatedLocally(element);
+        }
 
         /// <summary>
         /// True when another peer (or the host) is simulating this element, so a

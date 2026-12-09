@@ -1,3 +1,5 @@
+﻿using V12.Core.Diagnostics;
+
 namespace V12.Core.Systems
 {
 
@@ -29,14 +31,14 @@ public class NetworkHandler
     private readonly WorldSyncHandler _worldSyncHandler;
     private readonly RemotePlayerManager _remotePlayerManager;
 
-    // ── Threading / queuing ──
+    // â”€â”€ Threading / queuing â”€â”€
     private readonly ConcurrentQueue<MessageDTO> _pendingNetworkMessages = new();
 
-    // ── Player sync ──
+    // â”€â”€ Player sync â”€â”€
     private float _playerSyncTimer = 0f;
     private const float PlayerSyncInterval = 0.1f;
 
-    // ── Heartbeat ──
+    // â”€â”€ Heartbeat â”€â”€
     private float _heartbeatTimer = 0f;
     private const float HeartbeatIntervalSeconds = 5f;
 
@@ -49,10 +51,10 @@ public class NetworkHandler
         _remotePlayerManager = remotePlayerManager;
     }
 
-    // ── Public API ──────────────────────────────────────────────────
+    // â”€â”€ Public API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// <summary>
-    /// Called from the networking thread — enqueue for processing on the V12 worker thread.
+    /// Called from the networking thread â€” enqueue for processing on the V12 worker thread.
     /// </summary>
     public void HandleNetworkMessage(MessageDTO message)
     {
@@ -62,7 +64,7 @@ public class NetworkHandler
     }
 
     /// <summary>
-    /// Called from the V12 worker thread — safe to modify world state here.
+    /// Called from the V12 worker thread â€” safe to modify world state here.
     /// </summary>
     public void ProcessPendingNetworkMessages()
     {
@@ -93,9 +95,11 @@ public class NetworkHandler
     /// </summary>
     public void Update(float delta, bool debugMode)
     {
+        using var _zone = V12Profiler.BeginZone("Basic.Network.Update", V12Profiler.Colors.Runtime);
+
         _debugMode = debugMode;
 
-        // ── Periodic status logging ──
+        // â”€â”€ Periodic status logging â”€â”€
         if (_debugMode && (int)(_playerSyncTimer * 10) % 50 == 0 && _playerSyncTimer > 0.1f)
         {
             var nc = _root.Registry.Get<NetworkClient>("NetworkClient");
@@ -111,7 +115,7 @@ public class NetworkHandler
             }
         }
 
-        // ── Periodic player sync ──
+        // â”€â”€ Periodic player sync â”€â”€
         _playerSyncTimer += delta;
         if (_playerSyncTimer >= PlayerSyncInterval)
         {
@@ -120,7 +124,7 @@ public class NetworkHandler
             SendPlayerDataToServer();
         }
 
-        // ── Heartbeat ──
+        // â”€â”€ Heartbeat â”€â”€
         _heartbeatTimer += delta;
         if (_heartbeatTimer >= HeartbeatIntervalSeconds)
         {
@@ -139,7 +143,7 @@ public class NetworkHandler
         }
     }
 
-    // ── Message dispatch ────────────────────────────────────────────
+    // â”€â”€ Message dispatch â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     private void ProcessNetworkMessage(MessageDTO message)
     {
@@ -230,11 +234,11 @@ public class NetworkHandler
         }
     }
 
-    // ── Player sync ─────────────────────────────────────────────────
+    // â”€â”€ Player sync â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// <summary>
     /// Handle a remote code execution call. The host relays it to the other clients
-    /// (the sender is skipped via SenderToken) and every peer — including the host —
+    /// (the sender is skipped via SenderToken) and every peer â€” including the host â€”
     /// invokes it locally against its own matching element.
     /// </summary>
     private void HandleRpcCall(MessageDTO message)
@@ -250,7 +254,7 @@ public class NetworkHandler
     }
 
     /// <summary>
-    /// Walk the Player element's XR_Root → head/hand children and copy their
+    /// Walk the Player element's XR_Root â†’ head/hand children and copy their
     /// local poses into the sync DTO, plus the live controller analog state.
     /// Desktop players (no XR_Root) leave <see cref="PlayerSyncDTO.HasRig"/> false.
     /// </summary>
@@ -303,7 +307,7 @@ public class NetworkHandler
 
             if (_debugMode && syncDto.HasRig)
             {
-                Log.Information($"[Network] \U0001f9ed Rig captured — head=({syncDto.HeadPosition.X:F2},{syncDto.HeadPosition.Y:F2},{syncDto.HeadPosition.Z:F2}), " +
+                Log.Information($"[Network] \U0001f9ed Rig captured â€” head=({syncDto.HeadPosition.X:F2},{syncDto.HeadPosition.Y:F2},{syncDto.HeadPosition.Z:F2}), " +
                          $"L=({syncDto.LeftHandPosition.X:F2},...), R=({syncDto.RightHandPosition.X:F2},...)");
             }
         }
@@ -362,9 +366,9 @@ public class NetworkHandler
                     continue;
                 }
 
-                if (comp is MeshRenderer)
+                if (comp is MeshRendererComponent)
                 {
-                    if (_debugMode) Log.Debug($"  \u23ed Skipping MeshRenderer (wrapper, will be reconstructed)");
+                    if (_debugMode) Log.Debug($"  \u23ed Skipping MeshRendererComponent (wrapper, will be reconstructed)");
                     continue;
                 }
 
@@ -390,7 +394,7 @@ public class NetworkHandler
 
             if (_debugMode) Log.Debug($"[Network] \U0001f4e6 Total components serialized: {syncDto.Components.Count}");
 
-            // ── XR rig: head + hand poses (local to the player element) ──
+            // â”€â”€ XR rig: head + hand poses (local to the player element) â”€â”€
             CapturePlayerRig(syncDto, player);
 
             var message = new MessageDTO

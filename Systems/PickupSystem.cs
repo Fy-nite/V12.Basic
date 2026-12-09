@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Numerics;
 using V12.Basic.Components;
+using V12.Core.Diagnostics;
 using V12.Basic.Grabbing;
 using V12.Components;
 using V12.Core.Core.Interfaces;
@@ -68,6 +69,8 @@ namespace V12.Core.Systems
 
         public void Update(float deltaTime)
         {
+            using var _zone = V12Profiler.BeginZone("Basic.Pickup.Update", V12Profiler.Colors.World);
+
             if (_physics == null) return;
 
             if (!_grabberOwnsInput)

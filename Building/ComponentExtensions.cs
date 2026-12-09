@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Numerics;
 using V12.Basic.Components;
 using V12.Components;
@@ -48,12 +48,12 @@ namespace V12.Basic.Building
         public static ColliderComponent? GetCollider(this IWorldElement element)
             => element.GetComponent<ColliderComponent>();
 
-        /// <summary>Adds a <see cref="MeshComponent"/> and its matching <see cref="MeshRenderer"/>.</summary>
+        /// <summary>Adds a <see cref="MeshComponent"/> and its matching <see cref="MeshRendererComponent"/>.</summary>
         public static MeshComponent AddMesh(this IWorldElement element, MeshShape shape, float width = 1f, float height = 1f, float depth = 1f)
         {
             var mesh = new MeshComponent(shape, width, height, depth);
             element.AddComponent(mesh);
-            element.AddComponent(new MeshRenderer { Mesh = mesh });
+            element.AddComponent(new MeshRendererComponent { Mesh = mesh });
             return mesh;
         }
 

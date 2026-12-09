@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using V12.Basic.Components;
+using V12.Basic.Launcher;
+using V12.Basic.Tools;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
+using V12.Core.Diagnostics;
 using V12.Core.Input;
 using V12.Core.Interfaces.Physics;
 using V12.Core.Interfaces.Renderer;
@@ -81,6 +84,23 @@ namespace V12.Basic.Grabbing
         public float TriggerThreshold { get; set; } = 0.55f;
         public float ReleaseThreshold { get; set; } = 0.3f;
 
+        /// <summary>
+        /// Seconds the trigger may read released before a held body is dropped.
+        /// A host that publishes XR axes once per rendered frame can leave one
+        /// fixed step reading zero while the trigger is still held; without this
+        /// window the grab releases itself and re-grabs on the next step, which
+        /// looks like the box flashing in your hand.
+        /// </summary>
+        public float ReleaseGraceTime { get; set; } = 0.05f;
+
+        /// <summary>
+        /// Seconds a lost aim is remembered before it is cleared. A single
+        /// missed raycast (a body at rest, a step where the ray grazes an edge)
+        /// should not blink the hover highlight on and off; a real look-away
+        /// still clears within this window.
+        /// </summary>
+        public float AimGraceTime { get; set; } = 0.08f;
+
         public bool EnableDesktop { get; set; } = true;
         public bool EnableXr { get; set; } = true;
 
@@ -113,6 +133,7 @@ namespace V12.Basic.Grabbing
             public Vector3 PreviousTarget;
             public Vector3 TargetVelocity;
             public float StuckTime;
+            public float ReleaseTime;
             public bool HasPreviousTarget;
         }
 
@@ -126,11 +147,15 @@ namespace V12.Basic.Grabbing
         private IWorldElement? _desktopCamera;
         private IWorldElement? _leftHand;
         private IWorldElement? _rightHand;
+        private LaserComponent? _laser;
 
         private bool _hasXr;
         private bool _desktopReady;
         private float _rigScanTimer;
         private GrabbableComponent? _aimed;
+        private float _aimGraceRemaining;
+        private readonly float[] _lastHandTrigger = new float[3];
+        private float _lastPadGrabAxis;
 
         public override string Name => "Grabber";
         public override string Description => "Desktop and XR physics grabber";
@@ -172,6 +197,41 @@ namespace V12.Basic.Grabbing
             }
         }
 
+        /// <summary>
+        /// What the active hand is aiming at, using the shared laser when it is
+        /// present. Useful for HUDs and tests; grabbing still goes through Update.
+        /// </summary>
+        public bool TryGetAimedGrabbable(out GrabbableComponent? grabbable)
+        {
+            grabbable = null;
+            if (_owner == null)
+                return false;
+
+            ResolveRig(force: false);
+
+            if (_hasXr)
+            {
+                if (_rightHand == null)
+                    return false;
+
+                var (origin, direction, _) = HandAim(_rightHand);
+                var hit = GetHit(RightHand, _rightHand, origin, direction, XrReach, out bool didHit);
+                if (!didHit)
+                    return false;
+
+                grabbable = hit.Grabbable;
+                return grabbable != null;
+            }
+
+            var (desktopOrigin, desktopDirection, _) = CameraAim();
+            var desktopHit = GetHit(DesktopHand, null, desktopOrigin, desktopDirection, Reach, out bool desktopDidHit);
+            if (!desktopDidHit)
+                return false;
+
+            grabbable = desktopHit.Grabbable;
+            return grabbable != null;
+        }
+
         public event Action<GrabberComponent, GrabbableComponent>? AimChanged;
         public event Action<GrabberComponent, GrabbableComponent>? Grabbed;
         public event Action<GrabberComponent, GrabbableComponent>? Released;
@@ -201,6 +261,7 @@ namespace V12.Basic.Grabbing
             _desktopCamera = null;
             _leftHand = null;
             _rightHand = null;
+            _laser = null;
             base.OnDetach(worldElement);
         }
 
@@ -216,8 +277,13 @@ namespace V12.Basic.Grabbing
 
             // Desktop. interact is R on the keyboard and X on a pad; the left
             // mouse is the same action for players who expect to click props.
-            actions.BindButton("Grab", "mouse_left");
-            actions.AddButton("Grab", "interact");
+            // Keep the mouse source separate so a gamepad can grab while the
+            // pointer is free (a phone or a controller-only session).
+            actions.BindButton("MouseGrab", "mouse_left");
+            actions.BindButton("PadGrab", "interact");
+            actions.AddButton("PadGrab", GamepadButton.X);
+            actions.AddButton("PadGrab", GamepadButton.RightStick);
+            actions.BindAxis("PadGrabAxis", GamepadAxis.TriggerRight);
 
             // XR hands. The click edges are the authoritative grab state: an
             // analog trigger value is host-frame data and may be cleared between
@@ -241,6 +307,8 @@ namespace V12.Basic.Grabbing
         {
             if (_actions == null)
                 return;
+
+            using var _zone = V12Profiler.BeginZone("Physics.Grabber.Update", V12Profiler.Colors.Physics);
 
             _actions.Update(deltaTime);
             _physics ??= _root?.PhysicsBackend;
@@ -268,26 +336,53 @@ namespace V12.Basic.Grabbing
                 ResolveRig(force: false);
             }
 
-            if (_hasXr && EnableXr)
-                UpdateXr();
-            else if (!_hasXr && EnableDesktop)
-                UpdateDesktop();
+            using (V12Profiler.BeginZone("Physics.Grabber.Aim", V12Profiler.Colors.Physics))
+            {
+                if (_hasXr && EnableXr)
+                    UpdateXr(deltaTime);
+                else if (!_hasXr && EnableDesktop)
+                    UpdateDesktop(deltaTime);
+            }
 
-            UpdateHeld(deltaTime);
+            using (V12Profiler.BeginZone("Physics.Grabber.Held", V12Profiler.Colors.Physics))
+                UpdateHeld(deltaTime);
         }
 
-        private void UpdateDesktop()
+        private void UpdateDesktop(float deltaTime)
         {
             if (_owner == null || _desktopCamera == null || _physics == null)
                 return;
 
-            var (origin, direction, rotation) = CameraAim();
-            var hit = Cast(origin, direction, Reach, out bool didHit);
+            float padGrabAxis = _actions!.GetAxis("PadGrabAxis");
+            bool padHeld = _actions.GetButton("PadGrab") ||
+                           padGrabAxis > TriggerThreshold;
+            bool padPressed = _actions.GetButtonDown("PadGrab") ||
+                              (padGrabAxis > TriggerThreshold && _lastPadGrabAxis <= TriggerThreshold);
+            _lastPadGrabAxis = padGrabAxis;
 
-            UpdateAim(didHit ? hit.Grabbable : null);
+            // With the pointer free, a click is for focusing or locking the
+            // window, not for grabbing. Without this, clicking to capture the
+            // mouse also picks up whatever prop is under the crosshair. A pad
+            // grab is not a pointer click, so it still works on a phone.
+            if (_root?.MouseCapture is { IsCaptured: false } && !padHeld && !padPressed)
+            {
+                if (_held[DesktopHand] != null)
+                    Release(DesktopHand, throwHeld: false);
+                _desktopReady = true;
+                UpdateAim(null, deltaTime);
+                return;
+            }
+
+            var (origin, direction, rotation) = CameraAim();
+            var hit = GetHit(DesktopHand, null, origin, direction, Reach, out bool didHit);
+
+            UpdateAim(didHit ? hit.Grabbable : null, deltaTime);
 
             bool held = _held[DesktopHand] != null;
-            bool pressed = _actions!.GetButton("Grab");
+            bool mouseHeld = _actions.GetButton("MouseGrab");
+            bool mousePressed = _actions.GetButtonDown("MouseGrab");
+            bool pressed = mouseHeld || padHeld;
+            bool pressedEdge = mousePressed || padPressed;
 
             if (held)
             {
@@ -296,7 +391,7 @@ namespace V12.Basic.Grabbing
                 return;
             }
 
-            if (!pressed)
+            if (!pressed && !pressedEdge)
             {
                 // Re-arm on release. This is what stops a held button from
                 // immediately grabbing the next prop after a release or break.
@@ -312,11 +407,14 @@ namespace V12.Basic.Grabbing
             if (!didHit || hit.Grabbable == null)
                 return;
 
+            // A click that went down and back up between two fixed steps has no
+            // held state left by the time this runs; the latched edge is what
+            // makes it count. The next step sees the release and drops it.
             TryGrab(DesktopHand, hit, origin, direction, rotation);
             _desktopReady = false;
         }
 
-        private void UpdateXr()
+        private void UpdateXr(float deltaTime)
         {
             if (_physics == null)
                 return;
@@ -325,65 +423,103 @@ namespace V12.Basic.Grabbing
             float bestDistance = float.MaxValue;
 
             UpdateHand(LeftHand, _leftHand, "LeftTrigger", "LeftGrip",
-                "LeftTriggerClick", "LeftGripClick", ref bestAim, ref bestDistance);
+                "LeftTriggerClick", "LeftGripClick", deltaTime, ref bestAim, ref bestDistance);
             UpdateHand(RightHand, _rightHand, "RightTrigger", "RightGrip",
-                "RightTriggerClick", "RightGripClick", ref bestAim, ref bestDistance);
+                "RightTriggerClick", "RightGripClick", deltaTime, ref bestAim, ref bestDistance);
 
-            UpdateAim(bestAim);
+            UpdateAim(bestAim, deltaTime);
         }
 
         private void UpdateHand(
             int hand, IWorldElement? handElement,
             string triggerAction, string gripAction,
             string triggerClickAction, string gripClickAction,
+            float deltaTime,
             ref GrabbableComponent? bestAim, ref float bestDistance)
         {
             if (handElement == null || _actions == null)
                 return;
 
-            // A held click edge is stable across fixed steps. The analog values
-            // remain as a fallback for a control that only publishes its axis.
+            // The click edge is the authoritative grab press. A trigger that is
+            // pressed and released between two fixed steps leaves no held state
+            // for the next step, so a purely level read would swallow the tap.
             float analogTrigger = _actions.GetAxis(triggerAction);
             float analogGrip = UseGrip ? _actions.GetAxis(gripAction) : 0f;
             bool clickHeld = _actions.GetButton(triggerClickAction)
                 || (UseGrip && _actions.GetButton(gripClickAction));
+            bool clickPressed = _actions.GetButtonDown(triggerClickAction)
+                || (UseGrip && _actions.GetButtonDown(gripClickAction));
             float analog = MathF.Max(analogTrigger, analogGrip);
 
+            float previousAnalog = _lastHandTrigger[hand];
+            _lastHandTrigger[hand] = analog;
+
+            bool analogHeld = analog >= TriggerThreshold;
+            bool analogPressed = analogHeld && previousAnalog < TriggerThreshold;
+
             bool held = _held[hand] != null;
-            bool pressed = clickHeld || analog >= TriggerThreshold;
+            bool pressed = clickHeld || analogHeld;
+            bool pressedEdge = clickPressed || analogPressed;
             bool released = !clickHeld && analog <= ReleaseThreshold;
 
-            if (held)
+            // Resolve the aim even while the trigger is up: the shared laser and
+            // the sample's hover highlight read Aimed, and pointing at a prop
+            // should show it before the player commits to a grab.
+            if (!held)
             {
-                if (released)
+                var (origin, direction, rotation) = HandAim(handElement);
+                var hit = GetHit(hand, handElement, origin, direction, XrReach, out bool didHit);
+                if (didHit && hit.Grabbable != null && hit.Distance < bestDistance)
+                {
+                    bestDistance = hit.Distance;
+                    bestAim = hit.Grabbable;
+                }
+
+                if ((pressed || pressedEdge) && didHit && hit.Grabbable != null)
+                    TryGrab(hand, hit, origin, direction, rotation);
+                return;
+            }
+
+            if (released)
+            {
+                var state = _held[hand]!;
+                state.ReleaseTime += MathF.Max(0f, deltaTime);
+                if (state.ReleaseTime >= ReleaseGraceTime)
                     Release(hand, throwHeld: true);
-                return;
             }
-
-            if (!pressed)
-                return;
-
-            var (origin, direction, rotation) = HandAim(handElement);
-            var hit = Cast(origin, direction, XrReach, out bool didHit);
-            if (!didHit || hit.Grabbable == null)
-                return;
-
-            if (hit.Distance < bestDistance)
+            else if (_held[hand] is { } state)
             {
-                bestDistance = hit.Distance;
-                bestAim = hit.Grabbable;
+                state.ReleaseTime = 0f;
             }
-
-            TryGrab(hand, hit, origin, direction, rotation);
         }
 
-        private void UpdateAim(GrabbableComponent? aimed)
+        private void UpdateAim(GrabbableComponent? aimed, float deltaTime)
         {
-            if (ReferenceEquals(_aimed, aimed))
+            if (aimed != null)
+            {
+                _aimGraceRemaining = AimGraceTime;
+                if (ReferenceEquals(_aimed, aimed))
+                    return;
+
+                _aimed = aimed;
+                try { AimChanged?.Invoke(this, aimed); } catch { }
+                return;
+            }
+
+            if (_aimed == null)
                 return;
 
-            _aimed = aimed;
-            try { AimChanged?.Invoke(this, aimed!); } catch { }
+            // Remember the last aim for a moment so a single missed cast cannot
+            // blink the highlight (and the HUD prompt) on and off.
+            if (_aimGraceRemaining > 0f)
+            {
+                _aimGraceRemaining -= MathF.Max(0f, deltaTime);
+                if (_aimGraceRemaining > 0f)
+                    return;
+            }
+
+            _aimed = null;
+            try { AimChanged?.Invoke(this, null!); } catch { }
         }
 
         // ── Grab / release ──────────────────────────────────────────────────
@@ -402,6 +538,8 @@ namespace V12.Basic.Grabbing
             didHit = false;
             if (_physics == null)
                 return default;
+
+            using var _zone = V12Profiler.BeginZone("Physics.Grabber.Cast", V12Profiler.Colors.Physics);
 
             var playerBody = _playerBody?.Body ?? _owner?.GetComponent<PhysicsBodyComponent>()?.Body;
             var start = origin;
@@ -430,7 +568,8 @@ namespace V12.Basic.Grabbing
                     return default;
                 if (grabbable is { CanGrab: false })
                     return default;
-                if (!hit.Body.IsDynamic)
+                var socketable = element.GetComponent<SocketableComponent>();
+                if (!hit.Body.IsDynamic && socketable?.Socket == null)
                     return default;
 
                 didHit = true;
@@ -447,12 +586,110 @@ namespace V12.Basic.Grabbing
             return default;
         }
 
+        /// <summary>
+        /// Resolve the aim for one hand. A matching LaserComponent is
+        /// authoritative: if it is present, the grabber never casts its own ray.
+        /// </summary>
+        private Hit GetHit(
+            int hand,
+            IWorldElement? handElement,
+            Vector3 origin,
+            Vector3 direction,
+            float reach,
+            out bool didHit)
+        {
+            didHit = false;
+
+            if (TryGetLaserHit(hand, handElement, out var laserHit))
+            {
+                if (!laserHit.HasHit || laserHit.Body == null || laserHit.Element == null)
+                    return default;
+
+                var grabbable = laserHit.Element.GetComponent<GrabbableComponent>();
+                if (RequireGrabbable && grabbable == null)
+                    return default;
+                if (grabbable is { CanGrab: false })
+                    return default;
+                var socketable = laserHit.Element.GetComponent<SocketableComponent>();
+                if (!laserHit.Body.IsDynamic && socketable?.Socket == null)
+                    return default;
+
+                didHit = true;
+                return new Hit
+                {
+                    Body = laserHit.Body,
+                    Element = laserHit.Element,
+                    Grabbable = grabbable,
+                    Point = laserHit.Point,
+                    Distance = laserHit.Distance,
+                };
+            }
+
+            return Cast(origin, direction, reach, out didHit);
+        }
+
+        private bool TryGetLaserHit(int hand, IWorldElement? handElement, out ToolHit hit)
+        {
+            hit = default;
+
+            if (_laser == null || !_laser.Enabled)
+                return false;
+
+            if (_hasXr)
+            {
+                bool onThisHand = handElement != null && IsSameOrDescendant(_laser.Owner, handElement);
+                bool onAnyHand = IsHandOrDescendant(_laser.Owner);
+                bool playerLevel = !onAnyHand;
+
+                if (!onThisHand && !(playerLevel && hand == RightHand))
+                    return false;
+            }
+            else if (hand != DesktopHand)
+            {
+                return false;
+            }
+
+            hit = _laser.Hit;
+            return true;
+        }
+
+        private static bool IsSameOrDescendant(IWorldElement? candidate, IWorldElement ancestor)
+        {
+            for (var current = candidate; current != null; current = current.Parent)
+                if (ReferenceEquals(current, ancestor))
+                    return true;
+
+            return false;
+        }
+
+        private static bool IsHandOrDescendant(IWorldElement? element)
+        {
+            for (var current = element; current != null; current = current.Parent)
+                if (current.GetComponent<XRHandComponent>() != null)
+                    return true;
+
+            return false;
+        }
+
         private void TryGrab(int hand, in Hit hit, Vector3 origin, Vector3 direction, Quaternion aimRotation)
         {
+            // A socketed item is suspended (kinematic, no gravity) so it can rest
+            // in place and still be aimed at. Grabbing pulls it out first: eject
+            // from the socket without restoring its old pose, then take over the
+            // now-live body from where it sits.
+            var element = hit.Element;
+            var body = hit.Body;
+            var socket = element.GetComponent<SocketableComponent>()?.Socket;
+            if (socket != null)
+            {
+                socket.TryEject(restoreTransform: false);
+                body = element.GetComponent<PhysicsBodyComponent>()?.Body ?? body;
+            }
+
             // One body, one hand. A second hand grabbing the same body would
             // fight the first for the same body velocity.
             for (int i = 0; i < _held.Length; i++)
-                if (_held[i]?.Body == hit.Body)
+                if (_held[i]?.Body == body)
                     Release(i, throwHeld: false);
 
             var grabbable = hit.Grabbable ?? new GrabbableComponent();
@@ -466,42 +703,42 @@ namespace V12.Basic.Grabbing
                 hold = hit.Distance;
 
             var holdPoint = origin + direction * hold;
-            var bodyPosition = hit.Body.Position;
+            var bodyPosition = body.Position;
             var offset = bodyPosition - holdPoint;
             var localOffset = Vector3.Transform(offset, Quaternion.Conjugate(aimRotation));
-            var localRotation = hit.Body.Rotation * Quaternion.Conjugate(aimRotation);
+            var localRotation = body.Rotation * Quaternion.Conjugate(aimRotation);
 
             var state = new HeldState
             {
-                Body = hit.Body,
-                Element = hit.Element,
+                Body = body,
+                Element = element,
                 Grabbable = grabbable,
                 Hand = hand,
                 HoldDistance = hold,
                 LocalOffset = localOffset,
                 LocalRotation = localRotation,
-                SavedGravityScale = hit.Body.GravityScale,
-                SavedLockRotation = hit.Body.LockRotation,
+                SavedGravityScale = body.GravityScale,
+                SavedLockRotation = body.LockRotation,
                 SnapRotation = grabbable.RotateWithHand && !grabbable.LockRotation,
                 PreviousTarget = bodyPosition,
             };
 
             // The body stays dynamic. Gravity is disabled only while held so it
             // floats in the hand; collisions and response stay live.
-            hit.Body.GravityScale = 0f;
-            hit.Body.LockRotation = grabbable.LockRotation;
-            hit.Body.LinearVelocity = Vector3.Zero;
-            hit.Body.AngularVelocity = Vector3.Zero;
+            body.GravityScale = 0f;
+            body.LockRotation = grabbable.LockRotation;
+            body.LinearVelocity = Vector3.Zero;
+            body.AngularVelocity = Vector3.Zero;
 
             _held[hand] = state;
 
             // A replicated element is not ours to simulate yet. Ask the host; the
             // grant flips it to a locally simulated body and the grab keeps
             // working from there.
-            SimulationAuthority.Claim(GameRoot.Instance, hit.Element);
+            SimulationAuthority.Claim(GameRoot.Instance, element);
 
             if (grabbable.Owner != null)
-                grabbable.NotifyGrabbed(this, hit.Element);
+                grabbable.NotifyGrabbed(this, element);
             try { Grabbed?.Invoke(this, grabbable); } catch { }
         }
 
@@ -697,6 +934,12 @@ namespace V12.Basic.Grabbing
 
             if (force || _desktopCamera == null)
                 _desktopCamera = FindCamera(_owner);
+
+            if (force || _laser == null)
+            {
+                _laser = _owner.GetComponent<LaserComponent>()
+                    ?? _owner.FindChildByNameRecursive("Laser")?.GetComponent<LaserComponent>();
+            }
 
             if (force || _leftHand == null || _rightHand == null)
             {

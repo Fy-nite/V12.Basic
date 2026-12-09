@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using V12.Core.Core.Interfaces;
+using V12.Core.Diagnostics;
 using V12.Core.Input;
 using V12.Basic.Components;
 using V12.Components;
@@ -53,6 +54,8 @@ namespace V12.Core.Systems
 
         public void Update(float deltaTime)
         {
+            using var _zone = V12Profiler.BeginZone("Basic.Camera.Update", V12Profiler.Colors.World);
+
             var player = _gameRoot.FindElementWithComponent<PlayerComponent>();
             if (player == null)
                 return;

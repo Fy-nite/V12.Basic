@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using V12.Components;
+using V12.Core.Diagnostics;
 using V12.Core;
 using V12.Core.Core.Interfaces;
 using V12.Core.Input;
@@ -73,6 +74,8 @@ namespace V12.Core.Systems
 
         public void Update(GameRoot gameRoot)
         {
+            using var _zone = V12Profiler.BeginZone("Basic.Scripts.Update", V12Profiler.Colors.World);
+
             _scripts.Clear();
 
             foreach (var world in gameRoot.ActiveWorlds)

@@ -1,3 +1,5 @@
+﻿using V12.Core.Diagnostics;
+
 namespace V12.Core.Systems
 {
 
@@ -33,7 +35,7 @@ public class RemotePlayerManager
     private readonly Dictionary<long, RemoteTweenState> _remoteTweens = new();
     private const float TweenSpeed = 12f;
 
-    // ── Remote XR rig (head + hands) ──
+    // â”€â”€ Remote XR rig (head + hands) â”€â”€
     private readonly Dictionary<long, RigTween> _rigTweens = new();
     private readonly Dictionary<long, Dictionary<string, IWorldElement>> _rigElements = new();
 
@@ -53,6 +55,8 @@ public class RemotePlayerManager
     public void UpdateTweens(float delta)
     {
         if (_remoteTweens.Count == 0 && _rigTweens.Count == 0) return;
+
+        using var _zone = V12Profiler.BeginZone("Basic.RemotePlayers.UpdateTweens", V12Profiler.Colors.World);
 
         float t = 1f - MathF.Exp(-TweenSpeed * delta);
         foreach (var kvp in _remoteTweens)
@@ -86,7 +90,7 @@ public class RemotePlayerManager
                 state.TargetRotation);
         }
 
-        // ── Tween remote XR rig parts (head / hands), local to the player ──
+        // â”€â”€ Tween remote XR rig parts (head / hands), local to the player â”€â”€
         foreach (var playerId in _rigTweens.Keys.ToArray())
         {
             var rig = _rigTweens[playerId];
@@ -112,17 +116,17 @@ public class RemotePlayerManager
     {
         try
         {
-            if (debugMode) Log.Debug($"[Network] 📨 Received PlayerSync message, deserializing...");
+            if (debugMode) Log.Debug($"[Network] ðŸ“¨ Received PlayerSync message, deserializing...");
             var playerSync = AncientCompressor.Decompress<PlayerSyncDTO>(message.Message);
             if (playerSync == null)
             {
-                if (debugMode) Log.Error($"[Network] ❌ PlayerSync deserialization returned null");
+                if (debugMode) Log.Error($"[Network] âŒ PlayerSync deserialization returned null");
                 return;
             }
 
             if (debugMode)
             {
-                Log.Debug($"[Network] 📨 PlayerSync details:");
+                Log.Debug($"[Network] ðŸ“¨ PlayerSync details:");
                 Log.Debug($"  PlayerName: {playerSync.PlayerName}");
                 Log.Debug($"  PlayerId: {playerSync.PlayerId}");
                 Log.Information($"  Position: ({playerSync.Position.X:F2}, {playerSync.Position.Y:F2}, {playerSync.Position.Z:F2})");
@@ -212,7 +216,7 @@ public class RemotePlayerManager
 
         if (debugMode) Log.Debug($"[Network]   Total components on remote player: {remotePlayer.Components.Count}");
 
-        // If we have a MeshComponent but no MeshRenderer, create a MeshRenderer wrapper
+        // If we have a MeshComponent but no MeshRendererComponent, create a MeshRendererComponent wrapper
         var meshComp = remotePlayer.Components.OfType<MeshComponent>().FirstOrDefault();
         if (debugMode) Log.Debug($"[Network]   MeshComponent found: {(meshComp != null ? "YES" : "NO")}");
         if (meshComp != null && debugMode)
@@ -220,13 +224,13 @@ public class RemotePlayerManager
             Log.Information($"[Network]     Shape: {meshComp.Shape}, Size: ({meshComp.Width}, {meshComp.Height}, {meshComp.Depth})");
         }
 
-        if (meshComp != null && !remotePlayer.Components.Any(c => c is MeshRenderer))
+        if (meshComp != null && !remotePlayer.Components.Any(c => c is MeshRendererComponent))
         {
-            if (debugMode) Log.Debug($"[Network]   \U0001f3a8 Creating MeshRenderer wrapper...");
-            var mr = new MeshRenderer { Mesh = meshComp };
+            if (debugMode) Log.Debug($"[Network]   \U0001f3a8 Creating MeshRendererComponent wrapper...");
+            var mr = new MeshRendererComponent { Mesh = meshComp };
             remotePlayer.Components.Add(mr);
             mr.OnAttach(remotePlayer);
-            if (debugMode) Log.Debug($"[Network]   \u2705 MeshRenderer created and attached");
+            if (debugMode) Log.Debug($"[Network]   \u2705 MeshRendererComponent created and attached");
         }
 
         if (debugMode) Log.Debug($"[Network]   Adding remote player to world...");
@@ -239,7 +243,7 @@ public class RemotePlayerManager
         // Initialise tween state so interpolation starts from the correct position
         _remoteTweens[playerSync.PlayerId] = new RemoteTweenState(playerSync.Position, playerSync.Rotation, playerSync.Position, playerSync.Rotation);
 
-        // ── XR rig (head + hands) ──
+        // â”€â”€ XR rig (head + hands) â”€â”€
         var rig = BuildRemoteRig(playerSync, remotePlayer);
         if (rig != null)
         {
@@ -270,7 +274,7 @@ public class RemotePlayerManager
 
         if (!_remoteTweens.TryGetValue(playerSync.PlayerId, out var curTween))
         {
-            // First update — initialise visual at the same spot as target
+            // First update â€” initialise visual at the same spot as target
             _remoteTweens[playerSync.PlayerId] = new RemoteTweenState(targetPos, targetRot, targetPos, targetRot);
         }
         else
@@ -279,7 +283,7 @@ public class RemotePlayerManager
             _remoteTweens[playerSync.PlayerId] = curTween with { TargetPosition = targetPos, TargetRotation = targetRot };
         }
 
-        // ── Update XR rig targets (build the rig if it arrived late) ──
+        // â”€â”€ Update XR rig targets (build the rig if it arrived late) â”€â”€
         if (playerSync.HasRig)
         {
             if (!_rigElements.TryGetValue(playerSync.PlayerId, out var parts) || parts == null)
@@ -337,7 +341,7 @@ public class RemotePlayerManager
         }
     }
 
-    // ── Remote XR rig helpers ───────────────────────────────────────────
+    // â”€â”€ Remote XR rig helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     private static void TweenRigPart(Dictionary<string, IWorldElement> parts, string partName,
         ref System.Numerics.Vector3 visPos, ref NumQuaternion visRot,
@@ -357,8 +361,8 @@ public class RemotePlayerManager
     }
 
     /// <summary>
-    /// Build the XR rig children (XR_Root → XR_Head / XR_LeftHand / XR_RightHand)
-    /// on a remote player when the sender is in XR mode. Returns a part-name →
+    /// Build the XR rig children (XR_Root â†’ XR_Head / XR_LeftHand / XR_RightHand)
+    /// on a remote player when the sender is in XR mode. Returns a part-name â†’
     /// element map used for tweening, or null when the DTO carries no rig.
     /// </summary>
     private static Dictionary<string, IWorldElement>? BuildRemoteRig(PlayerSyncDTO dto, IWorldElement remotePlayer)
@@ -397,7 +401,7 @@ public class RemotePlayerManager
         var e = new Element { Name = name };
         var mesh = new MeshComponent(MeshShape.Box, w, h, d);
         e.AddComponent(mesh);
-        e.AddComponent(new MeshRenderer { Mesh = mesh });
+        e.AddComponent(new MeshRendererComponent { Mesh = mesh });
         return e;
     }
 

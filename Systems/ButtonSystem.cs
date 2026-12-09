@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using V12.Basic.Components;
+using V12.Core.Diagnostics;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
@@ -50,6 +51,8 @@ namespace V12.Core.Systems
 
         public void Update(float deltaTime)
         {
+            using var _zone = V12Profiler.BeginZone("Basic.Buttons.Update", V12Profiler.Colors.World);
+
             EnsureInitialized();
             if (_physics == null) return;
 

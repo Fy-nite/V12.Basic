@@ -1,6 +1,7 @@
 using System.Reflection;
 using Contract.Compiler.StandardLibrary;
 using ObjektRT.Core.Attributes;
+using V12.Basic.Components.Origami;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
@@ -192,9 +193,9 @@ namespace V12.Bindings
 
         /// <summary>
         /// Attach (or ensure) a component by type name: built-ins ("Transform",
-        /// "Mesh", "Collider", "Material", "Script"), a registered .ct type, or a
-        /// component compiled from C# source (including one shipped by another
-        /// .v12pak).
+        /// "Mesh", "Collider", "Material", "Script", "FileDialog"), a registered
+        /// .ct type, or a component compiled from C# source (including one
+        /// shipped by another .v12pak).
         /// </summary>
         [MethodBinding]
         public static bool AddComponent(long elementId, string typeName)
@@ -211,6 +212,10 @@ namespace V12.Bindings
                 case "script":
                     if (element.GetComponent<ScriptComponent>() == null)
                         element.AddComponent(new ScriptComponent());
+                    return true;
+                case "filedialog":
+                    if (element.GetComponent<FileDialogComponent>() == null)
+                        element.AddComponent(new FileDialogComponent());
                     return true;
                 default:
                     var contract = ContractComponentRegistry.FromGameRoot();

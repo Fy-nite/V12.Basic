@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using V12.Bindings;
 using V12.Components;
 using V12.Core;
@@ -35,7 +35,7 @@ try
             <Element name="crate">
                 <TransformComponent x="1.000" y="2.000" z="3.000" />
                 <Component type="MeshComponent" name="mesh_data" Shape="Box" Width="1.000" Height="1.000" Depth="1.000" />
-                <Component type="MeshRenderer" Mesh="mesh_data" />
+                <Component type="MeshRendererComponent" Mesh="mesh_data" />
                 <ColliderComponent Shape="Box" Width="1.000" Height="1.000" Depth="1.000" isTrigger="false" />
             </Element>
             <Element name="crate2" template="box" />

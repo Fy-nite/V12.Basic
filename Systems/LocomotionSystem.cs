@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Numerics;
 using V12.Core.Core.Interfaces;
+using V12.Core.Diagnostics;
 using V12.Core.Input;
 using System;
 using V12.Basic.Components;
@@ -57,6 +58,8 @@ namespace V12.Core.Systems
 
         public void Update(float deltaTime)
         {
+            using var _zone = V12Profiler.BeginZone("Basic.Locomotion.Update", V12Profiler.Colors.World);
+
             // Process the active ticking worlds (skip worlds paused with TickingEnabled = false)
             foreach (var world in _gameRoot.ActiveWorlds)
             {

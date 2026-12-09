@@ -14,6 +14,7 @@ namespace V12.Basic.Components.Origami
     {
         public override string Name => "CodeEditor";
         public override string Description => "Origami code editor (syntax-highlighted, diagnostics, completion)";
+        public override bool AffectsUi => true;
 
         private string _text = string.Empty;
         private string _language = "csharp";

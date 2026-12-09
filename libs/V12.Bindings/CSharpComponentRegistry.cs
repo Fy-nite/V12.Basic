@@ -38,6 +38,7 @@ namespace V12.Bindings
                 Category = entry?.Category ?? "GAMEPLAY";
                 DisplayName = entry?.DisplayName ?? Humanize(type.Name);
                 SingleInstance = entry?.SingleInstance ?? true;
+                ExclusiveGroup = entry?.ExclusiveGroup;
                 SortOrder = entry?.SortOrder ?? 0;
                 HasEntryAttribute = entry != null;
             }
@@ -62,6 +63,12 @@ namespace V12.Bindings
 
             /// <summary>Whether the add menu should allow only one instance.</summary>
             public bool SingleInstance { get; }
+
+            /// <summary>
+            /// Exclusive role this component occupies, or null. Two components in
+            /// the same group cannot share an element, across different types.
+            /// </summary>
+            public string? ExclusiveGroup { get; }
 
             /// <summary>Sort order within the category.</summary>
             public int SortOrder { get; }
