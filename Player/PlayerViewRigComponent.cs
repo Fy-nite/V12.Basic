@@ -30,6 +30,28 @@ public sealed class PlayerViewRigComponent : ComponentBase
     /// <summary>Desktop camera height above the floor rig.</summary>
     public float EyeHeight { get; set; } = 1.6f;
 
+    /// <summary>
+    /// Children layout: this component sits on the player body element, next to
+    /// its <see cref="PlayerRigComponent"/>, and places the camera and XR origin
+    /// as children instead of moving its own element. That is the authored
+    /// player tree: one element per player, body plus presentation underneath.
+    ///
+    /// Off keeps the older sibling layout (a floor element that follows a
+    /// separate body element), so existing scenes keep working.
+    /// </summary>
+    public bool ChildrenFollow { get; set; }
+
+    // TODO: remove this - only exists so the pre-tree sibling layout keeps
+    // working. Once every sample and game authors a player tree, delete the
+    // sibling branch in SyncFollow and the BodyElementName lookup.
+
+    /// <summary>
+    /// Child element that carries the XR origin in <see cref="ChildrenFollow"/>
+    /// mode. It is placed at <c>-FloorOffset</c> under the body so tracked head
+    /// and hand offsets land where they always did.
+    /// </summary>
+    public string XrRootName { get; set; } = "XRRig";
+
     /// <summary>Half-height of the capsule, used to put the floor under the body.</summary>
     public float FloorOffset { get; set; } = 0.9f;
 
@@ -47,6 +69,7 @@ public sealed class PlayerViewRigComponent : ComponentBase
     private IWorldElement? _owner;
     private IWorldElement? _bodyElement;
     private IWorldElement? _camera;
+    private IWorldElement? _xrRoot;
     private IWorldElement? _head;
     private IWorldElement? _leftHand;
     private IWorldElement? _rightHand;
@@ -59,6 +82,11 @@ public sealed class PlayerViewRigComponent : ComponentBase
     private bool _isXr;
     private bool _handsScanned;
     private bool _rigHooked;
+
+    /// <summary>True when this rig may make its desktop camera current.</summary>
+    private bool _ownsView = true;
+    private bool _viewSeeded;
+    private int _viewCheckTimer;
 
     public override string Name => "Player View Rig";
     public override string Description => "Desktop camera, XR origin and room-scale travel for a split player";
@@ -107,6 +135,10 @@ public sealed class PlayerViewRigComponent : ComponentBase
         _leftHand = null;
         _rightHand = null;
         _hands.Clear();
+        _handsScanned = false;
+        _ownsView = true;
+        _viewSeeded = false;
+        _viewCheckTimer = 0;
         base.OnDetach(worldElement);
     }
 
@@ -165,11 +197,78 @@ public sealed class PlayerViewRigComponent : ComponentBase
             _camera = named?.GetComponent<CameraComponent>() != null ? named : FindFirstCamera(_owner);
         }
 
+        if (ChildrenFollow && _xrRoot == null && !string.IsNullOrWhiteSpace(XrRootName))
+        {
+            _xrRoot = _owner.FindChildByNameRecursive(XrRootName);
+            PlaceXrOrigin();
+        }
+
+        if (_camera != null && !_viewSeeded)
+        {
+            _viewSeeded = true;
+            RefreshViewOwnership();
+        }
+
         if (!_handsScanned || (_hasXr && _hands.Count == 0))
         {
             _handsScanned = true;
             FindHands(_owner);
         }    }
+
+    /// <summary>
+    /// The aim ray for this player: the tracked right hand in XR, the desktop
+    /// camera otherwise, and the player element's own forward if neither is
+    /// available. This is the one place gameplay should ask where a player is
+    /// pointing; the camera and hand elements it uses are already resolved here.
+    /// </summary>
+    public bool TryGetAimRay(out Vector3 origin, out Vector3 direction, out IWorldElement? source)
+    {
+        Resolve();
+
+        IWorldElement? aimSource = _isXr
+            ? _rightHand ?? _leftHand
+            : _camera ?? (_rightHand ?? _leftHand);
+
+        if (aimSource is null)
+        {
+            // A camera-less rig (headless, a test) still has a usable forward.
+            aimSource = _bodyElement ?? _owner;
+            if (aimSource is null)
+            {
+                origin = Vector3.Zero;
+                direction = -Vector3.UnitZ;
+                source = null;
+                return false;
+            }
+        }
+
+        Matrix4x4 world = aimSource.WorldTransform;
+        origin = new Vector3(world.M41, world.M42, world.M43);
+
+        var forward = new Vector3(-world.M31, -world.M32, -world.M33);
+        direction = forward.LengthSquared() > 1e-8f
+            ? Vector3.Normalize(forward)
+            : -Vector3.UnitZ;
+
+        source = aimSource;
+        return true;
+    }
+
+    /// <summary>
+    /// Places the XR origin under the body in <see cref="ChildrenFollow"/> mode.
+    /// At <c>-FloorOffset</c> the tracked head keeps its authored eye height, and
+    /// because the origin inherits the body's rotation it stands level with the
+    /// ground instead of with world Y.
+    /// </summary>
+    private void PlaceXrOrigin()
+    {
+        if (_xrRoot is null)
+            return;
+
+        var local = _xrRoot.LocalTransform;
+        _xrRoot.LocalTransform = new TRS(
+            new Vector3(0f, -FloorOffset, 0f), Quaternion.Identity, local.Scale);
+    }
 
     private static IWorldElement? FindFirstCamera(IWorldElement owner)
     {
@@ -219,6 +318,15 @@ public sealed class PlayerViewRigComponent : ComponentBase
         Resolve();
         _actions?.Update(deltaTime);
 
+        // Re-evaluate view ownership a few times a second. A scene camera that
+        // appears after this rig, or a game that hands the view back, should
+        // not leave two current cameras (or the player locked out forever).
+        if (++_viewCheckTimer >= 30)
+        {
+            _viewCheckTimer = 0;
+            RefreshViewOwnership();
+        }
+
         if (_rig == null || _owner == null)
             return;
 
@@ -266,6 +374,12 @@ public sealed class PlayerViewRigComponent : ComponentBase
         if (_rig == null || _owner == null)
             return;
 
+        // Children layout: the body element is the player, and the camera/XR
+        // origin are its children, so their poses are already relative to it.
+        // Nothing to write; the body's own transform carries the tree.
+        if (ChildrenFollow)
+            return;
+
         using var _zone = V12Profiler.BeginZone("Physics.PlayerViewRig.SyncFollow", V12Profiler.Colors.Physics);
 
         // The physics system writes the body element from the post-step pose, so
@@ -285,10 +399,13 @@ public sealed class PlayerViewRigComponent : ComponentBase
             ? Vector3.Transform(_head.LocalTransform.Position, rotation)
             : Vector3.Zero;
 
-        var rigPosition = new Vector3(
-            bodyPosition.X - headOffset.X,
-            bodyPosition.Y - FloorOffset,
-            bodyPosition.Z - headOffset.Z);
+        // "Below the body" is the body's own down, not world -Y: on a planet the
+        // floor sits toward the centre, so a world-Y offset would put the camera
+        // beside the player instead of under it. A planar rig's down is -Y, so
+        // this is unchanged there.
+        var down = Vector3.Transform(-Vector3.UnitY, rotation);
+
+        var rigPosition = bodyPosition + down * FloorOffset - headOffset;
 
         TRS local = _owner.LocalTransform;
         _owner.LocalTransform = new TRS(rigPosition, rotation, local.Scale);
@@ -315,19 +432,29 @@ public sealed class PlayerViewRigComponent : ComponentBase
             hand.Active = visible;
     }
 
+    /// <summary>
+    /// Decides whether the desktop camera may be current. Ownership is "nobody
+    /// else is current"; a scene or spectator camera wins, and the player takes
+    /// the view back once that camera stops being current.
+    /// </summary>
+    private void RefreshViewOwnership()
+    {
+        _ownsView = _camera is null || !CameraOwnership.HasOtherCurrent(_camera, _camera);
+    }
+
     private void ApplyCamera()
     {
         if (_camera == null)
             return;
 
         if (_camera.GetComponent<CameraComponent>() is { } camera)
-            camera.IsCurrent = !_isXr;
+            camera.IsCurrent = !_isXr && _ownsView;
 
         if (_isXr || !EnableDesktop)
             return;
 
         _camera.LocalTransform = new TRS(
-            new Vector3(0f, EyeHeight, 0f),
+            new Vector3(0f, ChildrenFollow ? EyeHeight - FloorOffset : EyeHeight, 0f),
             Quaternion.CreateFromYawPitchRoll(0f, _rig!.ViewPitch, 0f),
             Vector3.One);
     }
@@ -374,7 +501,20 @@ public sealed class PlayerViewRigComponent : ComponentBase
         var delta = _roomScaleCarry;
         _roomScaleCarry = Vector3.Zero;
 
-        var rotation = Quaternion.CreateFromYawPitchRoll(_rig.Body.Yaw, 0f, 0f);
+        // Tracked travel is in the rig's own frame. In children mode the body
+        // carries the full surface orientation, so use it; the sibling layout is
+        // a floor rig and only turns in yaw.
+        Quaternion rotation;
+        if (ChildrenFollow && _bodyElement != null
+            && Matrix4x4.Decompose(_bodyElement.WorldTransform, out _, out var bodyRotation, out _))
+        {
+            rotation = bodyRotation;
+        }
+        else
+        {
+            rotation = Quaternion.CreateFromYawPitchRoll(_rig.Body.Yaw, 0f, 0f);
+        }
+
         _rig.AddTrackedOffset(Vector3.Transform(delta, rotation));
     }
 

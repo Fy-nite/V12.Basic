@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using V12.Basic.Components;
+using V12.Basic.Player;
+using V12.Basic.Tools;
 using V12.Core.Diagnostics;
 using V12.Components;
 using V12.Core;
@@ -56,16 +58,17 @@ namespace V12.Core.Systems
             EnsureInitialized();
             if (_physics == null) return;
 
-            var player = _gameRoot.FindElementWithComponent<PlayerComponent>();
+            var player = _gameRoot.FindElementWithComponent<PlayerRigComponent>();
             if (player == null) return;
 
-            var playerComp = player.GetComponent<PlayerComponent>();
-            if (playerComp == null) return;
+            bool xr = player.GetComponent<PlayerViewRigComponent>()?.IsXr == true;
+            var aim = ToolAim.PlayerAim(player, xr);
+            var ray = new Ray { Origin = aim.Origin, Direction = aim.Direction, MaxDistance = RayLength };
 
-            var aimRay = playerComp.GetAimRay();
-            var ray = new Ray { Origin = aimRay.origin, Direction = aimRay.direction, MaxDistance = RayLength };
-
-            bool didHit = _physics.Raycast(ray, out var hit);
+            // The aim ray starts inside the player's own capsule, so the backend
+            // must exclude it or the first hit is always the player.
+            var ignoreBody = player.GetComponent<PhysicsBodyComponent>()?.Body;
+            bool didHit = _physics.Raycast(ray, ignoreBody, out var hit);
             IWorldElement hitElement = null;
             ButtonComponent button = null;
 

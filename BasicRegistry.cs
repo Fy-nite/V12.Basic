@@ -15,6 +15,14 @@ namespace V12.Basic
             var physics = new V12.Physics.PhysicsService();
             gameRoot.Registry.Register("PhysicsService", physics);
 
+            // Multiplayer is available in every host, always. The service owns
+            // the supported per-session NetworkWorldLink; a game calls
+            // Host()/Join() on it instead of assembling transport plumbing, and
+            // RPC/button sync can ask it whether a peer exists.
+            var network = new V12.Basic.Networking.NetworkService(gameRoot);
+            gameRoot.Registry.Register("NetworkService", network);
+            gameRoot.Registry.Register("NetworkPeerLink", network);
+
             // Constructed tools live here; the active one is still owned by a
             // single ToolComponent, so this is a factory, not a mode registry.
             var toolFactory = new V12.Basic.Tools.ToolFactory();

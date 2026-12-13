@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Numerics;
 using V12.Basic.Components;
 using V12.Components;
@@ -62,6 +63,115 @@ namespace V12.Basic.Building
             var collider = new ColliderComponent(shape, width, height, depth, isTrigger);
             element.AddComponent(collider);
             return collider;
+        }
+
+        /// <summary>
+        /// Adds a mesh collider (<see cref="MeshShape.Custom"/>): the body is built
+        /// from the triangles of the mesh already on this element — a
+        /// <see cref="StaticMesh"/> model part, a custom <see cref="MeshComponent"/>,
+        /// or any other <see cref="IMeshRenderable"/> — at the element's world scale.
+        /// The collider's size is set from the mesh bounds (used only for inertia
+        /// and as the fallback when the mesh has no triangles). Pair it with
+        /// <see cref="AddPhysics"/>; for a whole imported model use
+        /// <see cref="AddMeshColliders(IWorldElement, PhysicsBodyType, bool)"/>.
+        /// Mesh colliders suit static level geometry; dynamic mesh bodies work
+        /// but cost far more per contact than a primitive.
+        /// </summary>
+        public static ColliderComponent AddMeshCollider(this IWorldElement element, bool isTrigger = false)
+        {
+            var bounds = MeshBounds(element);
+            var collider = ColliderComponent.ForMesh(bounds.X, bounds.Y, bounds.Z, isTrigger);
+            element.AddComponent(collider);
+            return collider;
+        }
+
+        /// <summary>
+        /// Adds a <see cref="MeshColliderComponent"/>: the physics body (add one
+        /// with <see cref="AddPhysics"/>) is built from the first mesh found on
+        /// this element, or, with <paramref name="includeDescendants"/>, the
+        /// first mesh below it — so putting this on an imported model's root
+        /// collides with its first part mesh, correctly placed. For a model
+        /// where every part must collide, use
+        /// <see cref="AddMeshColliders(IWorldElement, PhysicsBodyType, bool)"/>
+        /// instead, or put a mesh collider component on each part.
+        /// </summary>
+        public static MeshColliderComponent AddMeshColliderComponent(this IWorldElement element, bool isTrigger = false, bool includeDescendants = true)
+        {
+            var meshCollider = new MeshColliderComponent(isTrigger, includeDescendants);
+            element.AddComponent(meshCollider);
+            return meshCollider;
+        }
+
+        /// <summary>
+        /// Adds mesh colliders to a whole model tree: every element in this
+        /// subtree that carries mesh triangles (imported model parts included)
+        /// gets a mesh collider if it does not already have one, and a physics
+        /// body of <paramref name="bodyType"/> if it does not already have one.
+        /// Returns how many elements received a collider. The default
+        /// <see cref="PhysicsBodyType.Static"/> is the level-geometry case:
+        /// walls, ramps and props from a model that other bodies land on.
+        /// </summary>
+        public static int AddMeshColliders(this IWorldElement root, PhysicsBodyType bodyType = PhysicsBodyType.Static, bool isTrigger = false)
+        {
+            ArgumentNullException.ThrowIfNull(root);
+            int added = 0;
+            foreach (var element in EnumerateSelfAndDescendants(root))
+            {
+                if (!HasMeshTriangles(element))
+                    continue;
+
+                if (element.GetComponent<ColliderComponent>() == null)
+                {
+                    element.AddMeshCollider(isTrigger);
+                    added++;
+                }
+
+                if (element.GetComponent<PhysicsBodyComponent>() == null)
+                    element.AddPhysics(bodyType);
+            }
+            return added;
+        }
+
+        private static IEnumerable<IWorldElement> EnumerateSelfAndDescendants(IWorldElement element)
+        {
+            yield return element;
+            foreach (var child in element.Children)
+                foreach (var descendant in EnumerateSelfAndDescendants(child))
+                    yield return descendant;
+        }
+
+        /// <summary>True when the element carries a mesh with at least one
+        /// triangle the backend could build a collider from.</summary>
+        private static bool HasMeshTriangles(IWorldElement element)
+        {
+            var mesh = element.GetComponent<IMeshRenderable>();
+            return mesh != null
+                && mesh.MeshPoints is { Length: >= 3 } points
+                && mesh.Indices is { Length: >= 3 } indices
+                && points.Length >= 3;
+        }
+
+        /// <summary>Bounds size of the element's mesh, or 1x1x1 when it has none.</summary>
+        private static Vector3 MeshBounds(IWorldElement element)
+        {
+            var mesh = element.GetComponent<IMeshRenderable>();
+            var points = mesh?.MeshPoints;
+            if (points is null || points.Length < 3)
+                return Vector3.One;
+
+            double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+            for (int i = 0; i + 2 < points.Length; i += 3)
+            {
+                minX = Math.Min(minX, points[i]); maxX = Math.Max(maxX, points[i]);
+                minY = Math.Min(minY, points[i + 1]); maxY = Math.Max(maxY, points[i + 1]);
+                minZ = Math.Min(minZ, points[i + 2]); maxZ = Math.Max(maxZ, points[i + 2]);
+            }
+
+            return new Vector3(
+                (float)Math.Max(maxX - minX, 0.001),
+                (float)Math.Max(maxY - minY, 0.001),
+                (float)Math.Max(maxZ - minZ, 0.001));
         }
 
         /// <summary>

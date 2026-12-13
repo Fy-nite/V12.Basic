@@ -116,6 +116,18 @@ public sealed class PlayerRigComponent : ComponentBase
     /// <summary>Use the planar <see cref="WalkMotionMode"/> when no mode is set in code.</summary>
     public bool Walk { get; set; }
 
+    /// <summary>
+    /// Use the local gravity direction as up instead of world Y, for a player
+    /// standing on a planet. Selects <see cref="SphericalWalkMotionMode"/> and
+    /// <see cref="GravityAlignedBodyStep"/>: walking follows the curvature, the
+    /// view rig tilts with the surface, and jump is away from the ground instead
+    /// of along +Y. Falls back to world up while gravity is zero.
+    ///
+    /// Set it in WorldML as <c>GravityAligned="True"</c>. Choosing a motion mode
+    /// or body step in code still wins.
+    /// </summary>
+    public bool GravityAligned { get; set; }
+
     public float MoveSpeed { get; set; } = 3.2f;
     public float LookSpeed { get; set; } = 1.6f;
 
@@ -135,6 +147,23 @@ public sealed class PlayerRigComponent : ComponentBase
     public float FallResetHeight { get; set; } = -8f;
 
     /// <summary>
+    /// Enable the out-of-bounds reset. Off keeps the rig wherever physics leaves
+    /// it: use it for a sandbox, a free-fall test, or a game that respawns on its
+    /// own terms. The thresholds below stay authored, so turning this back on
+    /// restores the previous behaviour without retuning anything.
+    /// </summary>
+    public bool FallReset { get; set; } = true;
+
+    /// <summary>
+    /// Distance from spawn past which the rig returns the body to spawn. Only
+    /// used with <see cref="GravityAligned"/>: on a planet the far side is
+    /// legitimately below any authored Y floor, so the height check would
+    /// teleport a player who walked over a pole. Zero (the default) disables the
+    /// check; set it to catch a player drifting into space.
+    /// </summary>
+    public float FallResetDistance { get; set; }
+
+    /// <summary>
     /// View pitch in radians, owned here because look is part of the local player
     /// and a camera should not be a second look authority. Modes read it from the
     /// rig; presentation applies it.
@@ -145,14 +174,22 @@ public sealed class PlayerRigComponent : ComponentBase
     {
         base.OnAttach(worldElement);
 
-        TRS local = worldElement.LocalTransform;
-        var body = Body;
-        body.Position = local.Position;
+        // The body is simulated in world space, so the rig seeds and stores world
+        // poses; the element keeps its parent-local transform.
+        var worldRotation = Quaternion.Identity;
+        if (Matrix4x4.Decompose(worldElement.WorldTransform, out _, out var decomposed,
+                out var worldPosition))
+            worldRotation = decomposed;
+        else
+            worldPosition = worldElement.LocalTransform.Position;
 
-        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, local.Rotation);
+        var body = Body;
+        body.Position = worldPosition;
+
+        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, worldRotation);
         body.Yaw = MathF.Atan2(-forward.X, -forward.Z);
 
-        _spawnPosition = local.Position;
+        _spawnPosition = worldPosition;
         _spawnYaw = body.Yaw;
         _spawnSeeded = false;
 
@@ -160,6 +197,8 @@ public sealed class PlayerRigComponent : ComponentBase
 
         GameRoot.Log?.Information(
             $"[PlayerRig] {Revision} forward=-Z body='{worldElement.Name}'");
+
+        WarnIfUnsupportedParent(worldElement);
 
         _attached = true;
 
@@ -172,6 +211,28 @@ public sealed class PlayerRigComponent : ComponentBase
         }
 
         Body = body;
+    }
+
+    /// <summary>
+    /// A player tree may sit anywhere: at the world root, under a planet group, or
+    /// inside a moving platform. The physics system creates and reads bodies in
+    /// world space and converts to the element's local pose, so nesting is
+    /// supported. The one case that cannot be represented is a parent whose world
+    /// matrix has shear or a mirror, because no local pose can reproduce it.
+    /// </summary>
+    private void WarnIfUnsupportedParent(IWorldElement worldElement)
+    {
+        if (!PhysicsBody || worldElement.Parent is null)
+            return;
+
+        if (ElementSpace.HasInvertibleAncestry(worldElement))
+            return;
+
+        GameRoot.Log?.Warning(
+            "[PlayerRig] body '{Body}' is nested under '{Parent}', whose transform has shear or a mirror. " +
+            "Physics runs in world space and the element pose cannot reproduce that parent; " +
+            "keep the player under a rigid (translate/rotate/uniform-scale) parent.",
+            worldElement.Name, worldElement.Parent?.Name);
     }
 
     /// <summary>
@@ -199,11 +260,17 @@ public sealed class PlayerRigComponent : ComponentBase
 
         if (MotionMode is null && Walk)
         {
-            MotionMode = new WalkMotionMode
-            {
-                MoveSpeed = MoveSpeed,
-                LookSpeed = LookSpeed,
-            };
+            MotionMode = GravityAligned
+                ? new SphericalWalkMotionMode
+                {
+                    MoveSpeed = MoveSpeed,
+                    LookSpeed = LookSpeed,
+                }
+                : new WalkMotionMode
+                {
+                    MoveSpeed = MoveSpeed,
+                    LookSpeed = LookSpeed,
+                };
         }
 
         if (PhysicsBody)
@@ -213,7 +280,8 @@ public sealed class PlayerRigComponent : ComponentBase
     /// <summary>
     /// Picks the physics step for the owner's body kind. A character controller
     /// takes velocity; a dynamic capsule takes a capped impulse so contacts and
-    /// carried platforms still act on it.
+    /// carried platforms still act on it. With <see cref="GravityAligned"/> both
+    /// use the body's own up instead of world Y.
     /// </summary>
     private void ResolvePhysicsStep(IWorldElement owner)
     {
@@ -225,9 +293,13 @@ public sealed class PlayerRigComponent : ComponentBase
         if (owner.GetComponent<PhysicsBodyComponent>()?.Body is not { } physicsBody)
             return;
 
-        BodyStep = physicsBody.IsCharacterController
-            ? new PhysicsCharacterBodyStep(physicsBody) { JumpSpeed = JumpSpeed }
-            : new PhysicsDynamicBodyStep(physicsBody) { JumpSpeed = JumpSpeed };
+        bool character = physicsBody.IsCharacterController;
+
+        BodyStep = GravityAligned
+            ? new GravityAlignedBodyStep(physicsBody, character) { JumpSpeed = JumpSpeed }
+            : character
+                ? new PhysicsCharacterBodyStep(physicsBody) { JumpSpeed = JumpSpeed }
+                : new PhysicsDynamicBodyStep(physicsBody) { JumpSpeed = JumpSpeed };
     }
 
     public override void OnDetach(IWorldElement worldElement)
@@ -346,7 +418,9 @@ public sealed class PlayerRigComponent : ComponentBase
 
         Body = body;
 
-        if (body.Position.Y < FallResetHeight)
+        PublishOrientation(owner, body);
+
+        if (HasFallen(body.Position))
         {
             ResetToSpawn();
             return;
@@ -359,6 +433,60 @@ public sealed class PlayerRigComponent : ComponentBase
             TRS local = owner.LocalTransform;
             owner.LocalTransform = new TRS(body.Position, PlayerBodyPose.RotationOf(body), local.Scale);
         }
+    }
+
+    /// <summary>
+    /// Reads the view orientation back onto the element. A planar walk publishes
+    /// yaw; a surface-aligned or seated mode publishes the full orientation.
+    /// Presentation children (camera, XR origin, capsule mesh) hang off the body
+    /// element, so this is what makes them turn and tilt.
+    ///
+    /// The element carries the *view* rotation, never the capsule's contact
+    /// rotation: a dynamic body that is unlocked still gets the surface
+    /// orientation on the backend, but the element is written here so the camera
+    /// cannot roll from contacts.
+    /// </summary>
+    private static void PublishOrientation(IWorldElement owner, in PlayerBody body)
+    {
+        if (owner.GetComponent<PhysicsBodyComponent>() is not { Body: { } physics })
+            return;
+
+        var rotation = body.HasOrientation
+            ? body.Orientation
+            : Quaternion.CreateFromYawPitchRoll(body.Yaw, 0f, 0f);
+
+        var local = owner.LocalTransform;
+        if (ElementSpace.TryWorldToLocal(owner, ElementSpace.WorldPosition(owner),
+                rotation, out _, out var localRotation))
+            local.Rotation = localRotation;
+        else
+            local.Rotation = rotation;
+
+        owner.LocalTransform = local;
+
+        // An unlocked dynamic body also takes the surface orientation, so its
+        // capsule matches the ground. A locked body keeps contacts out of the
+        // view entirely.
+        if (body.HasOrientation && !physics.LockRotation)
+            physics.Rotation = rotation;
+    }
+
+    /// <summary>
+    /// Whether the body has left the playable area and should go back to spawn.
+    /// A planar rig falls below a Y floor; a gravity-aligned rig cannot use that
+    /// test, because the far side of a planet sits below any sane Y floor, so it
+    /// measures distance from spawn instead.
+    /// </summary>
+    private bool HasFallen(Vector3 position)
+    {
+        if (!FallReset)
+            return false;
+
+        if (!GravityAligned)
+            return position.Y < FallResetHeight;
+
+        return FallResetDistance > 0f
+               && Vector3.Distance(position, _spawnPosition) > FallResetDistance;
     }
 
     /// <summary>
@@ -395,12 +523,21 @@ public sealed class PlayerRigComponent : ComponentBase
         if (_spawnSeeded)
             return;
 
-        var local = owner.LocalTransform;
-        if (!force && local.Position == Vector3.Zero && local.Rotation == Quaternion.Identity)
+        // Spawn is a world pose: the body lives in world space, while the element
+        // is parent-local. An authored tree under a planet group therefore seeds
+        // from where the player actually stands.
+        var world = owner.WorldTransform;
+        if (!Matrix4x4.Decompose(world, out _, out var worldRotation, out var worldPosition))
+        {
+            worldPosition = owner.LocalTransform.Position;
+            worldRotation = owner.LocalTransform.Rotation;
+        }
+
+        if (!force && worldPosition == Vector3.Zero && worldRotation == Quaternion.Identity)
             return;
 
-        _spawnPosition = local.Position;
-        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, local.Rotation);
+        _spawnPosition = worldPosition;
+        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, worldRotation);
         _spawnYaw = MathF.Atan2(-forward.X, -forward.Z);
 
         var body = Body;
@@ -422,6 +559,7 @@ public sealed class PlayerRigComponent : ComponentBase
     /// Places the body immediately without waiting for a mode transition. Use it
     /// for entering or leaving a seat, a scripted reveal or a checkpoint. The
     /// active body step still owns the next tick; this only seeds the pose.
+    /// <paramref name="position"/> is a world position.
     /// </summary>
     public void Teleport(Vector3 position, float yaw)
     {
@@ -447,10 +585,7 @@ public sealed class PlayerRigComponent : ComponentBase
         Body = body;
 
         if (BodyStep.WritesBodyTransform)
-        {
-            TRS local = owner.LocalTransform;
-            owner.LocalTransform = new TRS(position, rotation, local.Scale);
-        }
+            WriteElementPose(owner, position, rotation);
     }
 
     public void ResetToSpawn()
@@ -480,12 +615,30 @@ public sealed class PlayerRigComponent : ComponentBase
         Body = body;
 
         if (BodyStep.WritesBodyTransform)
-        {
-            TRS local = owner.LocalTransform;
-            owner.LocalTransform = new TRS(_spawnPosition, rotation, local.Scale);
-        }
+            WriteElementPose(owner, _spawnPosition, rotation);
 
         ResetRequested?.Invoke();
+    }
+
+    /// <summary>Writes a world pose into the element's parent-local transform.</summary>
+    private static void WriteElementPose(IWorldElement element, Vector3 worldPosition,
+        Quaternion worldRotation)
+    {
+        var local = element.LocalTransform;
+
+        if (ElementSpace.TryWorldToLocal(element, worldPosition, worldRotation,
+                out var localPosition, out var localRotation))
+        {
+            local.Position = localPosition;
+            local.Rotation = localRotation;
+        }
+        else
+        {
+            local.Position = worldPosition;
+            local.Rotation = worldRotation;
+        }
+
+        element.LocalTransform = local;
     }
 
     /// <summary>

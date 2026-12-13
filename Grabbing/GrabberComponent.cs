@@ -550,7 +550,9 @@ namespace V12.Basic.Grabbing
             for (int attempt = 0; attempt < 4; attempt++)
             {
                 var ray = new Ray { Origin = start, Direction = direction, MaxDistance = reach };
-                if (!_physics.Raycast(ray, out var hit) || hit.Body == null)
+                // Exclude the player's own capsule, which contains the camera and
+                // would otherwise be the first hit every time.
+                if (!_physics.Raycast(ray, playerBody, out var hit) || hit.Body == null)
                     return default;
 
                 if (playerBody != null && ReferenceEquals(hit.Body, playerBody))

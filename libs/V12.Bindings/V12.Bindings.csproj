@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>V12.Bindings</AssemblyName>
     <RootNamespace>V12.Bindings</RootNamespace>
+    <PackageId>Finite.V12.Bindings</PackageId>
   </PropertyGroup>
 
   <ItemGroup>

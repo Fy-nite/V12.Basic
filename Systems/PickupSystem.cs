@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using System.Numerics;
 using V12.Basic.Components;
+using V12.Basic.Player;
+using V12.Basic.Tools;
 using V12.Core.Diagnostics;
 using V12.Basic.Grabbing;
 using V12.Components;
@@ -88,16 +90,20 @@ namespace V12.Core.Systems
             var player = FindPlayer();
             if (player == null) return;
 
-            var playerComp = player.GetComponent<PlayerComponent>();
-            if (playerComp == null) return;
-
-            var aimRay = playerComp.GetAimRay();
-            var origin = aimRay.origin;
-            var direction = aimRay.direction;
+            // One aim path for everything: the view rig's hand on XR, its camera
+            // on desktop, and the player's own forward if neither exists yet.
+            bool xr = player.GetComponent<PlayerViewRigComponent>()?.IsXr == true;
+            var aim = ToolAim.PlayerAim(player, xr);
+            var origin = aim.Origin;
+            var direction = aim.Direction;
 
             var ray = new Ray { Origin = origin, Direction = direction, MaxDistance = RayLength };
 
-            bool didHit = _physics.Raycast(ray, out var hit);
+            // Skip the player's own body in the cast itself: the camera sits
+            // inside the capsule, so the first hit would always be the player.
+            // The check below stays as a fallback for backends that cannot filter.
+            var ignoreBody = player.GetComponent<PhysicsBodyComponent>()?.Body;
+            bool didHit = _physics.Raycast(ray, ignoreBody, out var hit);
             var hitBody = didHit ? hit.Body : null;
             var hitPoint = didHit ? hit.Point : origin + direction * RayLength;
 
@@ -194,30 +200,25 @@ namespace V12.Core.Systems
                             };
                         }
                     }
-                    else if (_grabbedElement != null && player.GetComponent<VRPlayerComponent>() != null)
+                    else if (_grabbedElement != null && xr
+                             && aim.Source is { } hand
+                             && hand.GetComponent<XRHandComponent>() != null)
                     {
-                        var hand = _gameRoot.FindElementsWithComponent<VRPlayerComponent>()
-                            .SelectMany(e => e.Children)
-                            .FirstOrDefault(c => c.Name == "XR_RightHand")
-                            ?? _gameRoot.FindElement(e => e.Name == "XR_RightHand");
-                        if (hand != null)
+                        _originalParent = _grabbedElement.Parent;
+                        if (_originalParent != null)
+                            _originalParent.RemoveChild(_grabbedElement);
+                        else
                         {
-                            _originalParent = _grabbedElement.Parent;
-                            if (_originalParent != null)
-                                _originalParent.RemoveChild(_grabbedElement);
-                            else
-                            {
-                                var elWorld = _gameRoot.GetWorldForElement(_grabbedElement);
-                                elWorld?.RemoveElement(_grabbedElement);
-                            }
-                            hand.AddChild(_grabbedElement);
-                            _grabbedElement.LocalTransform = new TRS
-                            {
-                                Position = Vector3.Zero,
-                                Rotation = Quaternion.Identity,
-                                Scale = Vector3.One
-                            };
+                            var elWorld = _gameRoot.GetWorldForElement(_grabbedElement);
+                            elWorld?.RemoveElement(_grabbedElement);
                         }
+                        hand.AddChild(_grabbedElement);
+                        _grabbedElement.LocalTransform = new TRS
+                        {
+                            Position = Vector3.Zero,
+                            Rotation = Quaternion.Identity,
+                            Scale = Vector3.One
+                        };
                     }
                 }
             }
@@ -292,14 +293,10 @@ namespace V12.Core.Systems
 
         private IWorldElement? FindPlayer()
         {
-            // Use the ECS query API — searches PersistentWorld, SelectedWorld, etc.
-            foreach (var e in _gameRoot.FindElementsWithComponent<PlayerComponent>())
-            {
-                if (e.GetComponent<VRPlayerComponent>() != null)
-                    return e;
-            }
-            // Fallback to any player
-            return _gameRoot.FindElementWithComponent<PlayerComponent>();
+            // The player tree: the rig and body live on one element. The view rig
+            // is the fallback for a rig that has not attached yet.
+            return _gameRoot.FindElementWithComponent<PlayerRigComponent>()
+                ?? _gameRoot.FindElementWithComponent<PlayerViewRigComponent>();
         }
 
     }

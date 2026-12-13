@@ -172,7 +172,9 @@ public sealed class LaserComponent : ComponentBase
         for (int attempt = 0; attempt < 4; attempt++)
         {
             var ray = new Ray { Origin = start, Direction = direction, MaxDistance = length };
-            if (!_physics.Raycast(ray, out var hit) || hit.Body == null)
+            // Exclude the player's own capsule. It sits around the aim origin, so
+            // without this the ray's first hit is always the player.
+            if (!_physics.Raycast(ray, playerBody, out var hit) || hit.Body == null)
                 return default;
 
             if (playerBody != null && ReferenceEquals(hit.Body, playerBody))

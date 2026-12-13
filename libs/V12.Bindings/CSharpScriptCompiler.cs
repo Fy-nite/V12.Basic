@@ -400,6 +400,19 @@ namespace V12.Bindings
             }
             catch { }
 
+            // The host slot may not be the base directory at all (Godot hosts
+            // nest it in data_<host>_<rid>/). Reference its V12 modules as
+            // metadata too, so scripts can `using` optional modules
+            // (V12.Voxel, ...) that nothing has loaded yet. Metadata-only on
+            // purpose: loading here would risk a second engine identity (see
+            // the AddFile note above).
+            try
+            {
+                foreach (var dll in HostAssemblyProbe.ManagedV12Dlls())
+                    AddFile(dll);
+            }
+            catch { }
+
             return byLocation.Values.ToList();
         }
 

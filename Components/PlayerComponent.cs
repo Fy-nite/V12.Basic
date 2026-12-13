@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using V12.Basic.Player;
 using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
@@ -161,9 +162,20 @@ namespace V12.Basic.Components
                 _cameraCreatedByMe = false;
                 if (_camera == null)
                 {
-                    _camera = CreateCamera();
+                    // A scene or spectator camera may already own the view.
+                    // Creating a second IsCurrent camera makes a view with no
+                    // explicit camera pick whichever one it meets first, so
+                    // only claim the view when nobody else has.
+                    bool claimView = !CameraOwnership.HasOtherCurrent(worldElement, self: null);
+                    _camera = CreateCamera(claimView);
                     _cameraCreatedByMe = true;
                     worldElement.AddChild(_camera);
+
+                    if (!claimView)
+                    {
+                        GameRoot.Log?.Information(
+                            "[Player] World already has a current camera; the player camera stays inactive.");
+                    }
                 }
 
                 // WorldML attaches components before parsing nested elements,
@@ -191,10 +203,10 @@ namespace V12.Basic.Components
             base.OnDetach(worldElement);
         }
 
-        private static Element CreateCamera()
+        private static Element CreateCamera(bool isCurrent)
         {
             var camera = new Element { Name = "PlayerCamera3D", Active = true };
-            camera.AddComponent(new CameraComponent { Active = true, IsCurrent = true, FarClip = 5000f });
+            camera.AddComponent(new CameraComponent { Active = true, IsCurrent = isCurrent, FarClip = 5000f });
             camera.AddComponent(new AudioListenerComponent { Active = true });
             camera.LocalTransform = new TRS
             {
@@ -430,6 +442,9 @@ namespace V12.Basic.Components
                 pos += flyMove;
 
                 lt.Position = pos;
+                // The camera is a child of the player and carries pitch only, so
+                // the player element must carry the yaw or flying cannot turn.
+                lt.Rotation = Quaternion.CreateFromYawPitchRoll(_yaw, 0, 0);
                 element.LocalTransform = lt;
                 return;
             }

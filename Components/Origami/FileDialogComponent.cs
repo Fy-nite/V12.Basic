@@ -113,6 +113,10 @@ namespace V12.Basic.Components.Origami
             IsOpen = true;
             Result = string.Empty;
             MarkDirty();
+            // The start path is usually assigned immediately before Open().
+            // Capture it before the renderer consumes the request, or the
+            // dialog opens with the previous (often empty) path.
+            GameRoot.Instance?.MarkUiDirty();
             GameRoot.Instance?.MarkRenderDirty();
         }
 
@@ -129,6 +133,7 @@ namespace V12.Basic.Components.Origami
             RequestCancel = true;
             RequestId++;
             MarkDirty();
+            GameRoot.Instance?.MarkUiDirty();
             GameRoot.Instance?.MarkRenderDirty();
         }
 
