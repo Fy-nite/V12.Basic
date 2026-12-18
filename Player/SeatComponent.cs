@@ -6,6 +6,7 @@ using V12.Components;
 using V12.Core;
 using V12.Core.Core.Interfaces;
 using V12.Core.Interfaces.Renderer;
+using V12.Core.Networking;
 
 namespace V12.Basic.Player;
 
@@ -46,7 +47,17 @@ public sealed class SeatComponent : ComponentBase
     /// <summary>Mouse and stick look can turn the rider's head, not the carrier.</summary>
     public float ViewYawLimit { get; set; } = 2.2f;
 
-    /// <summary>The rig currently anchored to this seat, or null.</summary>
+    /// <summary>
+    /// Player id occupying this seat on any peer, replicated so a second
+    /// player cannot also anchor locally. <see cref="Occupant"/> is this peer's
+    /// local rig only; this id is the cross-peer view (stamped by the host when
+    /// it grants the carrier claim, echoed locally on enter). 0 = free (or a
+    /// solo session with no assigned player id).
+    /// </summary>
+    [Sync]
+    public long OccupantPlayerId;
+
+    /// <summary>The rig currently anchored to this seat on this peer, or null.</summary>
     [BsonIgnore]
     public PlayerRigComponent? Occupant { get; private set; }
 
@@ -109,6 +120,11 @@ public sealed class SeatComponent : ComponentBase
         rig.BodyStep = new KinematicBodyStep();
 
         Occupant = rig;
+        // Only the peer that simulates the seat may stamp occupancy: a replica
+        // writing it would race the host's arbitration (the host's local entry
+        // would overwrite a client's occupant instead of being refused).
+        if (SimulatesOwnElement)
+            OccupantPlayerId = LocalPlayerIdFor(rig);
         rig.SetMotionMode(new SeatMotionMode(this));
 
         RiderPose(out var position, out var rotation);
@@ -123,6 +139,9 @@ public sealed class SeatComponent : ComponentBase
     {
         if (Occupant is not { } rig)
             return;
+
+        if (OccupantPlayerId == LocalPlayerIdFor(rig) && SimulatesOwnElement)
+            OccupantPlayerId = 0;
 
         Occupant = null;
 
@@ -152,6 +171,31 @@ public sealed class SeatComponent : ComponentBase
         Exited?.Invoke(this, rig);
         _previousMode = null;
         _previousBodyStep = null;
+    }
+
+    /// <summary>
+    /// True when this peer is the simulating user for the seat element. Occupancy
+    /// is replicated state owned by that peer; every other peer reads it.
+    /// </summary>
+    [BsonIgnore]
+    public bool SimulatesOwnElement
+    {
+        get
+        {
+            var root = GameRoot.Instance;
+            var world = Owner is { } owner ? root?.GetWorldForElement(owner) : null;
+            var session = world is not null ? root!.FindWorldSession(world) : null;
+            return session is null || session.IsSimulatedLocally(Owner!);
+        }
+    }
+
+    /// <summary>The session player id of the peer running <paramref name="rig"/>
+    /// (0 in solo/no-link sessions, where occupancy needs no arbitration).</summary>
+    public static long LocalPlayerIdFor(PlayerRigComponent rig)
+    {
+        var root = GameRoot.Instance;
+        var world = rig.Owner is { } owner ? root?.GetWorldForElement(owner) : null;
+        return world is not null ? root!.FindWorldSession(world)?.LocalPlayerId ?? 0L : 0L;
     }
 
     public override void OnDetach(IWorldElement worldElement)

@@ -98,6 +98,12 @@ public sealed class PlayerRigComponent : ComponentBase
     private bool _hasMovementYaw;
     private float _movementYaw;
 
+    /// <summary>The backend body the current physics step was built for, or null
+    /// when the active step was supplied in code. If the physics system recreates
+    /// the body (snapshot replacement on a client, suspend/resume), the captured
+    /// body goes stale and the step must be rebuilt against the new one.</summary>
+    private IPhysicsBody? _stepBody;
+
     /// <summary>Use the XR controllers as the intent source. Ignored when a source is set in code.</summary>
     public bool XrInput { get; set; }
 
@@ -285,12 +291,16 @@ public sealed class PlayerRigComponent : ComponentBase
     /// </summary>
     private void ResolvePhysicsStep(IWorldElement owner)
     {
-        // A step supplied in code wins; only the default kinematic step is
-        // replaced by the owner's physics body.
-        if (BodyStep is not KinematicBodyStep)
+        if (owner.GetComponent<PhysicsBodyComponent>()?.Body is not { } physicsBody)
             return;
 
-        if (owner.GetComponent<PhysicsBodyComponent>()?.Body is not { } physicsBody)
+        // A step supplied in code wins (it never sets _stepBody). A step we
+        // resolved earlier is rebuilt when the backend body instance changes:
+        // the physics system recreates bodies across a snapshot replacement
+        // (clients) and suspend/resume, and a step holding the old body reads
+        // grounded/velocity from a dead body forever.
+        if (BodyStep is not KinematicBodyStep &&
+            (_stepBody is null || ReferenceEquals(_stepBody, physicsBody)))
             return;
 
         bool character = physicsBody.IsCharacterController;
@@ -300,6 +310,7 @@ public sealed class PlayerRigComponent : ComponentBase
             : character
                 ? new PhysicsCharacterBodyStep(physicsBody) { JumpSpeed = JumpSpeed }
                 : new PhysicsDynamicBodyStep(physicsBody) { JumpSpeed = JumpSpeed };
+        _stepBody = physicsBody;
     }
 
     public override void OnDetach(IWorldElement worldElement)

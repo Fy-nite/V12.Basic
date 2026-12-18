@@ -708,7 +708,13 @@ namespace V12.Basic.Grabbing
             var bodyPosition = body.Position;
             var offset = bodyPosition - holdPoint;
             var localOffset = Vector3.Transform(offset, Quaternion.Conjugate(aimRotation));
-            var localRotation = body.Rotation * Quaternion.Conjugate(aimRotation);
+
+            // Hold the object's world orientation in the aim frame, not the aim's
+            // orientation inside the object. The target is aim * LocalRotation, so
+            // this has to be aimInverse * body: a grab at a corner must not impart
+            // the grab-time aim rotation, or turning your head spins the object
+            // about the grabbed point (a 180 turn flips its face backwards).
+            var localRotation = Quaternion.Conjugate(aimRotation) * body.Rotation;
 
             var state = new HeldState
             {
