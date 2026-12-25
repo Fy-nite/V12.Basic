@@ -72,6 +72,10 @@ namespace V12.Basic.UI
         private readonly List<Element> _itemElements = new();
         private readonly List<RectComponent> _itemRects = new();
         private readonly List<LabelComponent> _itemLabels = new();
+        private readonly List<HLayoutComponent> _itemRowLayouts = new();
+        private readonly List<LayoutElementComponent> _itemRowSizes = new();
+        private readonly List<IconComponent?> _itemIcons = new();
+        private readonly List<LayoutElementComponent?> _itemIconSizes = new();
 
         private bool _built;
         private bool _buildQueued;
@@ -79,10 +83,24 @@ namespace V12.Basic.UI
         private bool _openRequested;
 
         private Element? _root;
+        private RectComponent? _rootRect;
         private Element? _itemRoot;
+        private RectComponent? _itemRootRect;
         private PieMenuComponent? _pie;
+        private Element? _centre;
+        private RectComponent? _centreRect;
+        private LayoutElementComponent? _centreLayout;
+        private VLayoutComponent? _centreColumnLayout;
         private LabelComponent? _centreTitle;
         private LabelComponent? _centreHint;
+
+        private float _animScale = 1f;
+        private float _animFrom = 1f;
+        private float _animTo = 1f;
+        private float _animT = 1f;
+        private float _animDuration;
+        private bool _animating;
+        private bool _animClosing;
 
         public IReadOnlyList<RadialMenuItem> Items => _items;
 
@@ -142,7 +160,23 @@ namespace V12.Basic.UI
         public string PieSelectedBorderColor { get; set; } = "";
         public float PieSelectedBorderWidth { get; set; }
 
+        // ── Open/close scale animation ───────────────────────────────────────
+        /// <summary>Scale the wheel (and its contents) in and out when it opens
+        /// and closes. Disable for a hard cut.</summary>
+        public bool AnimateScale { get; set; } = true;
+        public float OpenAnimationDuration { get; set; } = 0.18f;
+        public float CloseAnimationDuration { get; set; } = 0.14f;
+        /// <summary>Scale the wheel grows from when opening.</summary>
+        public float OpenStartScale { get; set; } = 0.72f;
+        /// <summary>Scale the wheel shrinks to when closing.</summary>
+        public float CloseEndScale { get; set; } = 0.72f;
+
         public bool IsOpen { get; private set; }
+
+        /// <summary>True while the menu is on screen, including the short
+        /// close animation after <see cref="IsOpen"/> turns false.</summary>
+        public bool IsVisible => _root?.Active == true;
+
         public int SelectedIndex { get; private set; }
         public int ItemCount => _items.Count;
 
@@ -187,6 +221,28 @@ namespace V12.Basic.UI
             ActiveMenu = this;
             SelectedIndex = ClampIndex(SelectedIndex);
             _root.Active = true;
+
+            if (AnimateScale && OpenAnimationDuration > 0.001f)
+            {
+                // Continue from the current scale if this interrupts a close.
+                _animFrom = _animating && _animClosing
+                    ? Math.Clamp(_animScale, 0.05f, 1f)
+                    : Math.Clamp(OpenStartScale, 0.05f, 1f);
+                _animTo = 1f;
+                _animT = 0f;
+                _animDuration = OpenAnimationDuration;
+                _animating = true;
+                _animClosing = false;
+                _animScale = _animFrom;
+            }
+            else
+            {
+                _animating = false;
+                _animClosing = false;
+                _animScale = 1f;
+            }
+
+            ApplyLayoutScale(_animScale);
             ApplySelection();
             GameRoot.Instance?.MarkUiDirty();
             GameRoot.Instance?.MarkRenderDirty();
@@ -200,8 +256,30 @@ namespace V12.Basic.UI
             if (!IsOpen) return;
             IsOpen = false;
             _openMenus = Math.Max(0, _openMenus - 1);
-            if (_root != null) _root.Active = false;
             if (ReferenceEquals(ActiveMenu, this)) ActiveMenu = null;
+
+            if (_root != null)
+            {
+                if (AnimateScale && CloseAnimationDuration > 0.001f)
+                {
+                    _animFrom = Math.Clamp(_animScale, 0.05f, 1f);
+                    _animTo = Math.Clamp(CloseEndScale, 0.05f, 1f);
+                    _animT = 0f;
+                    _animDuration = CloseAnimationDuration;
+                    _animating = true;
+                    _animClosing = true;
+                    ApplyLayoutScale(_animScale);
+                }
+                else
+                {
+                    _animating = false;
+                    _animClosing = false;
+                    _animScale = 1f;
+                    ApplyLayoutScale(1f);
+                    _root.Active = false;
+                }
+            }
+
             Closed?.Invoke();
             GameRoot.Instance?.MarkUiDirty();
             GameRoot.Instance?.MarkRenderDirty();
@@ -240,11 +318,160 @@ namespace V12.Basic.UI
 
         public override void Update(float deltaTime)
         {
-            EnsureBuilt();
-            if (_itemsDirty)
+            // Build lazily: SetItems/Open queue the build, so style properties
+            // set before the menu is first used (PieStyle, RingSize, colours)
+            // are the ones the tree is built with. Building on the first frame
+            // would bake in the defaults and ignore any later styling.
+            if (!_built)
             {
-                _itemsDirty = false;
+                if (_items.Count > 0)
+                    EnsureBuilt();
+                return;
+            }
+
+            // Keep _itemsDirty set until RebuildItems actually runs; clearing it
+            // here made the queued rebuild skip itself when SetItems was called
+            // during the update pass.
+            if (_itemsDirty)
                 QueueRebuild();
+
+            if (_animating)
+            {
+                float dt = Math.Clamp(deltaTime, 0f, 0.1f);
+                _animT = _animDuration > 0.001f ? MathF.Min(1f, _animT + dt / _animDuration) : 1f;
+                // Logarithmic ease-out: most of the size change happens right
+                // away and then settles smoothly, so opening and closing both
+                // feel snappy instead of creeping in and out.
+                float eased = _animT >= 1f
+                    ? 1f
+                    : MathF.Log(1f + 9f * _animT) / MathF.Log(10f);
+                _animScale = _animFrom + (_animTo - _animFrom) * eased;
+                ApplyLayoutScale(_animScale);
+                GameRoot.Instance?.MarkUiDirty();
+                GameRoot.Instance?.MarkRenderDirty();
+
+                if (_animT >= 1f)
+                {
+                    _animating = false;
+                    if (_animClosing)
+                    {
+                        _animClosing = false;
+                        _animScale = 1f;
+                        if (_root != null) _root.Active = false;
+                    }
+                    else
+                    {
+                        _animScale = 1f;
+                        ApplyLayoutScale(1f);
+                    }
+                    GameRoot.Instance?.MarkUiDirty();
+                    GameRoot.Instance?.MarkRenderDirty();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Resize/reposition the built tree for the current animation scale.
+        /// Everything is expressed as a fraction of the authored layout, so the
+        /// wheel shrinks and grows around its centre with the text and slices
+        /// keeping their proportions.
+        /// </summary>
+        private void ApplyLayoutScale(float scale)
+        {
+            if (_root == null || _rootRect == null) return;
+            scale = Math.Clamp(scale, 0.02f, 2f);
+            float ring = RingSize * scale;
+            float half = ring * 0.5f;
+
+            _rootRect.Width = ring;
+            _rootRect.Height = ring;
+            _rootRect.CornerRadius = ring * 0.5f;
+            if (_rootRect.Absolute)
+            {
+                // In a fixed world canvas, keep the authored centre fixed too.
+                _rootRect.OffsetX = OffsetX + (RingSize - ring) * 0.5f;
+                _rootRect.OffsetY = OffsetY + (RingSize - ring) * 0.5f;
+            }
+
+            if (_itemRootRect != null)
+            {
+                _itemRootRect.Width = ring;
+                _itemRootRect.Height = ring;
+            }
+
+            if (_centre != null && _centreRect != null)
+            {
+                float cw = 150f * scale;
+                float ch = 48f * scale;
+                _centreRect.Width = cw;
+                _centreRect.Height = ch;
+                _centreRect.OffsetX = (ring - cw) * 0.5f;
+                _centreRect.OffsetY = (ring - ch) * 0.5f;
+                if (_centreLayout != null)
+                {
+                    _centreLayout.PreferredWidth = cw;
+                    _centreLayout.MinWidth = cw;
+                    _centreLayout.PreferredHeight = ch;
+                    _centreLayout.MinHeight = ch;
+                }
+                if (_centreColumnLayout != null)
+                    _centreColumnLayout.Spacing = 1f * scale;
+                if (_centreTitle != null)
+                    _centreTitle.FontSize = CentreTitleFontSize * scale;
+                if (_centreHint != null)
+                    _centreHint.FontSize = CentreHintFontSize * scale;
+            }
+
+            if (_pie != null)
+            {
+                _pie.Width = ring;
+                _pie.Height = ring;
+                _pie.OffsetX = 0f;
+                _pie.OffsetY = 0f;
+                _pie.CornerRadius = PieSliceCornerRadius * scale;
+                _pie.BorderWidth = PieBorderWidth * scale;
+                _pie.SelectedBorderWidth = PieSelectedBorderWidth * scale;
+            }
+
+            int count = _itemRects.Count;
+            float itemW = ItemWidth * scale;
+            float itemH = ItemHeight * scale;
+            float radius = PieStyle ? half * PieLabelRadius : RingRadius * scale;
+            for (int i = 0; i < count; i++)
+            {
+                float angle = (-90f + i * (360f / Math.Max(1, count))) * (MathF.PI / 180f);
+                float cx = half + MathF.Cos(angle) * radius;
+                float cy = half + MathF.Sin(angle) * radius;
+
+                var rect = _itemRects[i];
+                rect.Width = itemW;
+                rect.Height = itemH;
+                rect.OffsetX = cx - itemW * 0.5f;
+                rect.OffsetY = cy - itemH * 0.5f;
+                rect.CornerRadius = 6f * scale;
+
+                if (i < _itemRowLayouts.Count)
+                {
+                    _itemRowLayouts[i].Spacing = 8f * scale;
+                    _itemRowLayouts[i].Padding = 9f * scale;
+                }
+                if (i < _itemRowSizes.Count)
+                {
+                    var size = _itemRowSizes[i];
+                    size.PreferredWidth = itemW;
+                    size.MinWidth = itemW;
+                    size.PreferredHeight = itemH;
+                    size.MinHeight = itemH;
+                }
+                if (i < _itemLabels.Count)
+                    _itemLabels[i].FontSize = ItemFontSize * scale;
+                if (i < _itemIcons.Count && _itemIcons[i] is { } icon)
+                    icon.Size = 16f * scale;
+                if (i < _itemIconSizes.Count && _itemIconSizes[i] is { } iconSize)
+                {
+                    iconSize.PreferredWidth = 16f * scale;
+                    iconSize.MinWidth = 16f * scale;
+                }
             }
         }
 
@@ -311,7 +538,7 @@ namespace V12.Basic.UI
                 return;
 
             var root = new Element("RadialMenu");
-            var rootRect = new RectComponent
+            _rootRect = new RectComponent
             {
                 Width = RingSize,
                 Height = RingSize,
@@ -322,15 +549,15 @@ namespace V12.Basic.UI
             };
             if (CenterOnOwner)
             {
-                root.AddComponent(rootRect);
+                root.AddComponent(_rootRect);
                 root.AddComponent(new UIStyleComponent { Anchor = "center" });
             }
             else
             {
-                rootRect.Absolute = true;
-                rootRect.OffsetX = OffsetX;
-                rootRect.OffsetY = OffsetY;
-                root.AddComponent(rootRect);
+                _rootRect.Absolute = true;
+                _rootRect.OffsetX = OffsetX;
+                _rootRect.OffsetY = OffsetY;
+                root.AddComponent(_rootRect);
             }
 
             if (PieStyle)
@@ -360,8 +587,8 @@ namespace V12.Basic.UI
                 root.AddChild(pieElement);
             }
 
-            var centre = new Element("RadialCentre");
-            centre.AddComponent(new RectComponent
+            _centre = new Element("RadialCentre");
+            _centreRect = new RectComponent
             {
                 Absolute = true,
                 Width = 150f,
@@ -369,17 +596,22 @@ namespace V12.Basic.UI
                 OffsetX = (RingSize - 150f) * 0.5f,
                 OffsetY = (RingSize - 48f) * 0.5f,
                 BackgroundColor = "#00000000",
-            });
+            };
+            _centre.AddComponent(_centreRect);
 
             var centreColumn = new Element("RadialCentreColumn");
-            centreColumn.AddComponent(new VLayoutComponent { Spacing = 1f, Padding = 0f });
-            centreColumn.AddComponent(new LayoutElementComponent
+            _centreColumnLayout = new VLayoutComponent { Spacing = 1f, Padding = 0f };
+            centreColumn.AddComponent(_centreColumnLayout);
+            _centreLayout = new LayoutElementComponent
             {
                 PreferredWidth = 150f,
                 MinWidth = 150f,
                 PreferredHeight = 48f,
                 MinHeight = 48f,
-            });
+            };
+            centreColumn.AddComponent(_centreLayout);
+            // Center the title/hint pair inside the pie hole.
+            centreColumn.AddComponent(new UIStyleComponent { Anchor = "center" });
 
             _centreTitle = new LabelComponent(string.Empty) { FontSize = CentreTitleFontSize };
             var title = new Element("RadialCentreTitle");
@@ -393,20 +625,21 @@ namespace V12.Basic.UI
             hint.AddComponent(new UIStyleComponent { Flat = true, StyleHint = "muted" });
             centreColumn.AddChild(hint);
 
-            centre.AddChild(centreColumn);
-            root.AddChild(centre);
+            _centre.AddChild(centreColumn);
+            root.AddChild(_centre);
 
             _itemRoot = new Element("RadialItems");
             if (!PieStyle)
             {
                 // The label plane only needs a box in pill mode; in pie mode it
                 // must stay invisible to the pointer so sector clicks land.
-                _itemRoot.AddComponent(new RectComponent
+                _itemRootRect = new RectComponent
                 {
                     Width = RingSize,
                     Height = RingSize,
                     BackgroundColor = "#00000000",
-                });
+                };
+                _itemRoot.AddComponent(_itemRootRect);
             }
             root.AddChild(_itemRoot);
 
@@ -461,6 +694,10 @@ namespace V12.Basic.UI
             _itemElements.Clear();
             _itemRects.Clear();
             _itemLabels.Clear();
+            _itemRowLayouts.Clear();
+            _itemRowSizes.Clear();
+            _itemIcons.Clear();
+            _itemIconSizes.Clear();
 
             int count = _items.Count;
             if (_pie != null)
@@ -483,18 +720,13 @@ namespace V12.Basic.UI
             if (count == 0)
             {
                 _itemsDirty = false;
+                ApplyLayoutScale(_animScale);
                 ApplySelection();
                 return;
             }
 
-            float centre = RingSize * 0.5f;
-            float radius = PieStyle ? RingSize * 0.5f * PieLabelRadius : RingRadius;
             for (int i = 0; i < count; i++)
             {
-                float angle = (-90f + i * (360f / count)) * (MathF.PI / 180f);
-                float cx = centre + MathF.Cos(angle) * radius;
-                float cy = centre + MathF.Sin(angle) * radius;
-
                 int index = i;
                 var item = new Element($"RadialItem{i}");
                 var rect = new RectComponent
@@ -502,8 +734,6 @@ namespace V12.Basic.UI
                     Absolute = true,
                     Width = ItemWidth,
                     Height = ItemHeight,
-                    OffsetX = cx - ItemWidth * 0.5f,
-                    OffsetY = cy - ItemHeight * 0.5f,
                     BackgroundColor = ItemBackgroundColor,
                     BorderColor = ItemBorderColor,
                     BorderWidth = 1f,
@@ -513,24 +743,32 @@ namespace V12.Basic.UI
                 item.AddComponent(rect);
 
                 var row = new Element($"RadialItemRow{i}");
-                row.AddComponent(new HLayoutComponent { Spacing = 8f, Padding = 9f });
-                row.AddComponent(new LayoutElementComponent
+                var rowLayout = new HLayoutComponent { Spacing = 8f, Padding = 9f };
+                row.AddComponent(rowLayout);
+                var rowSize = new LayoutElementComponent
                 {
                     PreferredWidth = ItemWidth,
                     MinWidth = ItemWidth,
                     PreferredHeight = ItemHeight,
                     MinHeight = ItemHeight,
-                });
+                };
+                row.AddComponent(rowSize);
+                // Center the label (and icon, if any) in the slice's item box.
+                row.AddComponent(new UIStyleComponent { Anchor = "center" });
 
+                IconComponent? iconComp = null;
+                LayoutElementComponent? iconSize = null;
                 if (!string.IsNullOrWhiteSpace(_items[i].Icon))
                 {
                     var icon = new Element($"RadialItemIcon{i}");
-                    icon.AddComponent(new IconComponent
+                    iconComp = new IconComponent
                     {
                         Icon = _items[i].Icon,
                         Size = 16f,
-                    });
-                    icon.AddComponent(new LayoutElementComponent { PreferredWidth = 16f, MinWidth = 16f });
+                    };
+                    icon.AddComponent(iconComp);
+                    iconSize = new LayoutElementComponent { PreferredWidth = 16f, MinWidth = 16f };
+                    icon.AddComponent(iconSize);
                     row.AddChild(icon);
                 }
 
@@ -546,10 +784,15 @@ namespace V12.Basic.UI
                 _itemElements.Add(item);
                 _itemRects.Add(rect);
                 _itemLabels.Add(label);
+                _itemRowLayouts.Add(rowLayout);
+                _itemRowSizes.Add(rowSize);
+                _itemIcons.Add(iconComp);
+                _itemIconSizes.Add(iconSize);
             }
 
             _itemsDirty = false;
             SelectedIndex = ClampIndex(SelectedIndex);
+            ApplyLayoutScale(_animScale);
             ApplySelection();
             GameRoot.Instance?.MarkRenderDirty();
         }

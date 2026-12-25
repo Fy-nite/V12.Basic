@@ -22,6 +22,15 @@ namespace V12.Core.Systems
         private struct AirState { public bool Airborne; public bool Falling; }
         private readonly Dictionary<long, AirState> _airStates = new();
 
+        /// <summary>Last observed parent world matrix for nested-body carrying.</summary>
+        private struct ParentCarryState
+        {
+            public Matrix4x4 ParentWorld;
+            public bool HasParentWorld;
+        }
+
+        private readonly Dictionary<long, ParentCarryState> _parentCarryStates = new();
+
         public PhysicsLocomotionSystem(GameRoot gameRoot)
         {
             _gameRoot = gameRoot;
@@ -118,6 +127,7 @@ namespace V12.Core.Systems
                     }
                     bodyComp.IsReplicated = replicated;
                     _airStates.Remove(element.Id);
+                    _parentCarryStates.Remove(element.Id);
                 }
 
                 // Host-replicated body: never simulate locally. Create a kinematic
@@ -139,9 +149,7 @@ namespace V12.Core.Systems
                         var collider = element.GetComponent<ColliderComponent>();
                         var meshCollider = element.GetComponent<MeshColliderComponent>();
                         var shape = meshCollider != null ? MeshShape.Custom : collider?.Shape ?? MeshShape.Box;
-                        var size = collider != null
-                            ? new Vector3(collider.Width, collider.Height, collider.Depth)
-                            : new Vector3(1f, 2f, 1f);
+                        var size = WorldColliderSize(element, collider);
                         var desc = new PhysicsBodyDesc(
                             trans, rot == default ? Quaternion.Identity : rot,
                             shape, size,
@@ -169,7 +177,7 @@ namespace V12.Core.Systems
                 var loco = element.GetComponent<LocomotionComponent>();
                 var playerComp = element.GetComponent<PlayerComponent>();
                 var rigid = element.GetComponent<RigidBodyComponent>();
-                var bodyType = ResolveBodyType(bodyComp, loco, rigid, element);
+                var bodyType = ResolveBodyType(bodyComp, loco, rigid);
 
                 // A socket owns this element's pose. Keep a collidable body so the
                 // item can still be aimed at and grabbed, but do not simulate it
@@ -187,9 +195,7 @@ namespace V12.Core.Systems
                     if (bodyComp.Body == null)
                     {
                         var shape = meshCollider != null ? MeshShape.Custom : collider?.Shape ?? MeshShape.Box;
-                        var size = collider != null
-                            ? new Vector3(collider.Width, collider.Height, collider.Depth)
-                            : new Vector3(1f, 2f, 1f);
+                        var size = WorldColliderSize(element, collider);
                         var desc = new PhysicsBodyDesc(
                             posePosition,
                             poseRotation,
@@ -218,9 +224,7 @@ namespace V12.Core.Systems
                     var collider = element.GetComponent<ColliderComponent>();
                     var meshCollider = element.GetComponent<MeshColliderComponent>();
                     var shape = meshCollider != null ? MeshShape.Custom : collider?.Shape ?? MeshShape.Box;
-                    var size = collider != null
-                        ? new Vector3(collider.Width, collider.Height, collider.Depth)
-                        : new Vector3(1f, 2f, 1f);
+                    var size = WorldColliderSize(element, collider);
                     // Bodies are created at the element's world pose, whether the
                     // element is the model part a mesh collider sits on or a
                     // primitive nested under a group. A player tree can therefore
@@ -267,22 +271,28 @@ namespace V12.Core.Systems
                         bodyComp.Body.LinearVelocity = loco.Velocity;
 
                     var rotation = bodyComp.Body.Rotation;
+                    // Capture the authored world rotation before the write-back
+                    // overwrites the local pose: under a rotated parent the
+                    // local rotation is a different space from the body's.
+                    TryGetWorldPose(element, out _, out var authoredWorldRotation, out _);
                     WriteLocalPose(element, bodyComp.Body.Position, rotation);
                     if (loco != null)
                         loco.IsGrounded = bodyComp.Body.IsOnFloor;
                     if (!bodyComp.Body.LockRotation)
-                        bodyComp.Body.Rotation = element.LocalTransform.Rotation;
+                        bodyComp.Body.Rotation = authoredWorldRotation;
                 }
                 else if (bodyType is PhysicsBodyType.Static or PhysicsBodyType.Kinematic)
                 {
                     // Static/kinematic: element transform drives the physics body.
                     // Continuous movers (planets, platforms) are velocity-driven so
                     // contacts see their surface velocity; Bepu integrates the pose
-                    // from that velocity, so do not write the pose as well.
+                    // from that velocity, so do not write the pose as well. That
+                    // applies nested too: a mover under a group publishes its
+                    // velocity instead of being teleported.
                     // Everything else teleports, or slides along walls via
-                    // BodyTestMotion. Nested kinematic bodies (e.g. grabbed boxes
-                    // re-parented to a hand, whose local transform is identity) are
-                    // always teleported.
+                    // BodyTestMotion. Nested non-continuous kinematic bodies (e.g.
+                    // grabbed boxes re-parented to a hand, whose local transform
+                    // is identity) are teleported to the composed world pose.
                     var current = bodyComp.Body.Position;
                     // The element's authored pose is local; the body it drives is in
                     // world space. Compose the parent chain so a nested mover (a
@@ -290,7 +300,7 @@ namespace V12.Core.Systems
                     // where it draws.
                     TryGetWorldPose(element, out var desired, out var desiredRotation, out _);
 
-                    if (element.Parent == null && bodyComp.ContinuousKinematicMotion)
+                    if (bodyComp.ContinuousKinematicMotion)
                     {
                         var delta = desired - current;
                         if (delta.LengthSquared() > 1e-8f)
@@ -348,6 +358,14 @@ namespace V12.Core.Systems
                         }
                     }
 
+                    // A nested dynamic body rides authored motion of its parent
+                    // group (or of a static/kinematic ancestor): without this
+                    // the write-back below would silently cancel parent motion
+                    // by re-expressing the body's world pose in the moved
+                    // parent's space. Independent bodies under a dynamic
+                    // ancestor are not carried - they need joints, not teleports.
+                    ApplyParentCarry(element, bodyComp.Body, deltaTime);
+
                     // Dynamic: the backend owns the world pose. Write it back as
                     // the element's parent-local pose so a player tree nested
                     // under a group still lands where the body actually is.
@@ -392,6 +410,109 @@ namespace V12.Core.Systems
 
             if (V12Profiler.IsEnabled)
                 _zone.SetText($"{bodyCount} bodies");
+        }
+
+        /// <summary>
+        /// Primitive collider size in world units: the authored collider size
+        /// scaled by the element's composed world scale. A 1 m box under a 2x
+        /// group simulates as a 2 m box (and renders at that size), instead of
+        /// using its unscaled local size for the body desc.
+        /// </summary>
+        private static Vector3 WorldColliderSize(IWorldElement element, ColliderComponent? collider)
+        {
+            Vector3 size = collider != null
+                ? new Vector3(collider.Width, collider.Height, collider.Depth)
+                : new Vector3(1f, 2f, 1f);
+
+            if (TryGetWorldPose(element, out _, out _, out Vector3 scale))
+            {
+                size = new Vector3(
+                    size.X * MathF.Abs(scale.X),
+                    size.Y * MathF.Abs(scale.Y),
+                    size.Z * MathF.Abs(scale.Z));
+            }
+
+            return size;
+        }
+
+        /// <summary>
+        /// Carries a nested dynamic body with authored motion of its parent
+        /// chain. The backend has no hierarchy, so without this the write-back
+        /// would re-express the body's world pose in the moved parent's space
+        /// and silently cancel the parent's movement. The parent delta since
+        /// the last tick is applied to the body pose as a positional carry.
+        /// Velocity is deliberately not injected: the physics step runs before
+        /// this sync, so injected parent velocity would be integrated on top
+        /// of next tick's positional carry and double-count the motion. The
+        /// body's reported velocity therefore excludes parent motion while
+        /// the parent is moving; its pose (and its parent-local pose) stays
+        /// exact. Carrying only applies when the nearest body-bearing
+        /// ancestor is static/kinematic (or there is none, a pure transform
+        /// group); under a dynamic ancestor the body is independent physics
+        /// and needs a joint to follow, not a teleport.
+        /// </summary>
+        private void ApplyParentCarry(IWorldElement element, IPhysicsBody body, float deltaTime)
+        {
+            if (element.Parent is not { } parent || deltaTime <= 0f)
+            {
+                _parentCarryStates.Remove(element.Id);
+                return;
+            }
+
+            if (!ParentCarryApplies(parent))
+            {
+                _parentCarryStates.Remove(element.Id);
+                return;
+            }
+
+            Matrix4x4 parentWorld = parent.WorldTransform;
+            if (!_parentCarryStates.TryGetValue(element.Id, out var state) || !state.HasParentWorld)
+            {
+                _parentCarryStates[element.Id] = new ParentCarryState { ParentWorld = parentWorld, HasParentWorld = true };
+                return;
+            }
+
+            if (!Matrix4x4.Invert(state.ParentWorld, out var inversePrevious))
+            {
+                _parentCarryStates[element.Id] = new ParentCarryState { ParentWorld = parentWorld, HasParentWorld = true };
+                return;
+            }
+
+            // Row-vector composition: world = local * parentWorld, so a point
+            // fixed in parent space moves by inverse(previous) * current.
+            Matrix4x4 delta = inversePrevious * parentWorld;
+
+            Vector3 carriedPosition = Vector3.Transform(body.Position, delta);
+            if ((carriedPosition - body.Position).LengthSquared() > 1e-10f)
+                body.Position = carriedPosition;
+
+            var rotationDelta = delta;
+            rotationDelta.M41 = rotationDelta.M42 = rotationDelta.M43 = 0f;
+            if (Matrix4x4.Decompose(rotationDelta, out _, out Quaternion deltaRotation, out _)
+                && deltaRotation != Quaternion.Identity)
+            {
+                var rotationMatrix = Matrix4x4.CreateFromQuaternion(body.Rotation);
+                var newRotationMatrix = rotationMatrix * rotationDelta;
+                if (Matrix4x4.Decompose(newRotationMatrix, out _, out Quaternion newRotation, out _))
+                    body.Rotation = newRotation;
+            }
+
+            _parentCarryStates[element.Id] = new ParentCarryState
+            {
+                ParentWorld = parentWorld,
+                HasParentWorld = true,
+            };
+        }
+
+        private static bool ParentCarryApplies(IWorldElement parent)
+        {
+            for (IWorldElement? current = parent; current is not null; current = current.Parent)
+            {
+                if (current.GetComponent<PhysicsBodyComponent>() is { } ancestorBody)
+                    return ancestorBody.BodyType is PhysicsBodyType.Static or PhysicsBodyType.Kinematic;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -624,14 +745,14 @@ namespace V12.Core.Systems
 
         /// <summary>
         /// Resolves the effective body type. Legacy scenes expressed the character
-        /// controller as a kinematic body plus a LocomotionComponent on a root
-        /// element; that still maps to <see cref="PhysicsBodyType.Character"/>.
+        /// controller as a kinematic body plus a LocomotionComponent; that still
+        /// maps to <see cref="PhysicsBodyType.Character"/>, nested or not.
         /// </summary>
         private static PhysicsBodyType ResolveBodyType(
             PhysicsBodyComponent bodyComp, LocomotionComponent? loco,
-            RigidBodyComponent? rigid, IWorldElement element)
+            RigidBodyComponent? rigid)
         {
-            bool legacyCharacter = loco != null && element.Parent == null;
+            bool legacyCharacter = loco != null;
 
             if (bodyComp.BodyType != PhysicsBodyType.Dynamic)
             {

@@ -13,9 +13,14 @@ using V12.Core.Persistence;
 namespace V12.Basic.Components
 {
     /// <summary>
-    /// Attaches a backend physics body to an element. Placement currently assumes
-    /// a root-level element; a nested dynamic body is not transform-synced
-    /// relative to its parent, so keep simulated bodies at the world root.
+    /// Attaches a backend physics body to an element. Bodies may be nested at
+    /// any depth: they are created at the element's composed world pose with
+    /// world-scaled colliders, and the physics system converts simulated world
+    /// poses back to parent-local ones. A nested dynamic body rides authored
+    /// motion of a pure transform group (or a static/kinematic ancestor);
+    /// under a dynamic ancestor it stays independent physics and needs a joint
+    /// to follow that ancestor. The one unsupported layout is a sheared or
+    /// mirrored ancestor, whose world matrix no local pose can reproduce.
     /// </summary>
     [ComponentEntry("PHYSICS", "Physics Body", SortOrder = 3, Icon = "atom")]
     public class PhysicsBodyComponent : ComponentBase, IFloatingOriginAware, ISocketPhysics, IComponentSaveState
