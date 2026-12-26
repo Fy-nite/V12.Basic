@@ -395,18 +395,15 @@ public class WorldSyncHandler
         {
             dt?.UntrackElement(element);
 
-            if (element.Parent != null)
-            {
-                var parent = element.Parent;
-                parent.RemoveChild(element);
+            var world = _root.GetWorldForElement(element);
+            if (world == null) return;
+
+            var parent = element.Parent;
+            world.DestroyElement(element);
+            if (parent != null)
                 Log.Information($"[Network] WorldDelta delete: '{element.Name}' (Id={element.Id}) removed from '{parent.Name}'");
-            }
             else
-            {
-                var world = _root.GetWorldForElement(element);
-                world?.RemoveElement(element);
                 Log.Information($"[Network] WorldDelta delete: '{element.Name}' (Id={element.Id}) removed from world");
-            }
         });
     }
 
