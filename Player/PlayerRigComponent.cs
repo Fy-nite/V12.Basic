@@ -439,11 +439,11 @@ public sealed class PlayerRigComponent : ComponentBase
 
         // A physics body's element is synced by the physics system from the pose
         // it just stepped. Writing it here would overwrite that with a stale read.
+        // The body pose is world-space; the element transform is parent-local
+        // (the scene lives under the world's root element and floating-origin
+        // rebases move that root), so convert before writing.
         if (BodyStep.WritesBodyTransform)
-        {
-            TRS local = owner.LocalTransform;
-            owner.LocalTransform = new TRS(body.Position, PlayerBodyPose.RotationOf(body), local.Scale);
-        }
+            WriteElementPose(owner, body.Position, PlayerBodyPose.RotationOf(body));
     }
 
     /// <summary>
@@ -678,7 +678,11 @@ public sealed class PlayerRigComponent : ComponentBase
         _spawnPosition = position;
 
         TRS local = owner.LocalTransform;
-        owner.LocalTransform = new TRS(position, local.Rotation, local.Scale);
+        if (ElementSpace.TryWorldToLocal(owner, position, Quaternion.Identity, out var localPosition, out _))
+            local.Position = localPosition;
+        else
+            local.Position = position;
+        owner.LocalTransform = local;
     }
 
     private static PlayerContext Context(IWorldElement owner, float deltaTime)

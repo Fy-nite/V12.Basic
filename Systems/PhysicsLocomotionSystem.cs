@@ -31,6 +31,16 @@ namespace V12.Core.Systems
 
         private readonly Dictionary<long, ParentCarryState> _parentCarryStates = new();
 
+        /// <summary>Last observed floating-origin state per world, so a rebase
+        /// is not mistaken for authored parent motion by nested-body carrying.</summary>
+        private struct OriginState
+        {
+            public int RebaseCount;
+            public double X, Y, Z;
+        }
+
+        private readonly Dictionary<World, OriginState> _originStates = new();
+
         public PhysicsLocomotionSystem(GameRoot gameRoot)
         {
             _gameRoot = gameRoot;
@@ -92,6 +102,31 @@ namespace V12.Core.Systems
             using var _zone = V12Profiler.BeginZone("Physics.Locomotion.ProcessWorld", V12Profiler.Colors.Physics);
             int bodyCount = 0;
 
+            // Floating-origin rebase: the root moved and every body was shifted
+            // with it by PhysicsBodyComponent.OnOriginShift. Parent carrying
+            // compares world matrices across ticks, so subtract the rebase shift
+            // from the previous parent matrix or every nested dynamic body would
+            // be carried a second time and thrown out of the bubble.
+            Vector3 rebaseShift = Vector3.Zero;
+            var origin = world.Origin;
+            if (_originStates.TryGetValue(world, out var originState))
+            {
+                if (world.OriginRebaseCount != originState.RebaseCount)
+                {
+                    rebaseShift = new Vector3(
+                        (float)(origin.X - originState.X),
+                        (float)(origin.Y - originState.Y),
+                        (float)(origin.Z - originState.Z));
+                }
+            }
+            _originStates[world] = new OriginState
+            {
+                RebaseCount = world.OriginRebaseCount,
+                X = origin.X,
+                Y = origin.Y,
+                Z = origin.Z,
+            };
+
             foreach (var element in world.Enumerate())
             {
                 var bodyComp = element.GetComponent<PhysicsBodyComponent>();
@@ -110,6 +145,10 @@ namespace V12.Core.Systems
                     }
 
                     _airStates.Remove(element.Id);
+                    // A suspended body is recreated on resume; its old parent
+                    // baseline is from before the suspension and would carry the
+                    // fresh body by every rebase that happened while seated.
+                    _parentCarryStates.Remove(element.Id);
                     continue;
                 }
 
@@ -184,6 +223,7 @@ namespace V12.Core.Systems
                 // or let its transform drive the socket.
                 if (bodyComp.IsSocketSuspended)
                 {
+                    _parentCarryStates.Remove(element.Id);
                     var collider = element.GetComponent<ColliderComponent>();
                     var meshCollider = element.GetComponent<MeshColliderComponent>();
                     // The backend has no hierarchy, so every body is posed in
@@ -247,6 +287,9 @@ namespace V12.Core.Systems
                         ApplyMeshCollider(ref desc, element, meshCollider);
                     bodyComp.Body = _physics.CreateBody(desc);
                     bodyComp.ApplyPendingVelocity();
+                    // New backend body: record the parent's current world on the
+                    // next carry pass instead of carrying since the old body died.
+                    _parentCarryStates.Remove(element.Id);
 
                     // Host-authoritative movement reaches peers through the
                     // element update path: LocalTransform marks the element dirty
@@ -364,7 +407,7 @@ namespace V12.Core.Systems
                     // by re-expressing the body's world pose in the moved
                     // parent's space. Independent bodies under a dynamic
                     // ancestor are not carried - they need joints, not teleports.
-                    ApplyParentCarry(element, bodyComp.Body, deltaTime);
+                    ApplyParentCarry(element, bodyComp.Body, deltaTime, rebaseShift);
 
                     // Dynamic: the backend owns the world pose. Write it back as
                     // the element's parent-local pose so a player tree nested
@@ -451,7 +494,8 @@ namespace V12.Core.Systems
         /// group); under a dynamic ancestor the body is independent physics
         /// and needs a joint to follow, not a teleport.
         /// </summary>
-        private void ApplyParentCarry(IWorldElement element, IPhysicsBody body, float deltaTime)
+        private void ApplyParentCarry(IWorldElement element, IPhysicsBody body, float deltaTime,
+            Vector3 rebaseShift)
         {
             if (element.Parent is not { } parent || deltaTime <= 0f)
             {
@@ -472,7 +516,19 @@ namespace V12.Core.Systems
                 return;
             }
 
-            if (!Matrix4x4.Invert(state.ParentWorld, out var inversePrevious))
+            // The stored pose is from the previous bubble frame. Apply the same
+            // rebase shift the root and bodies received before comparing parent
+            // motion, so a floating-origin recentre is not treated as the parent
+            // moving and carried on top of OnOriginShift.
+            Matrix4x4 previousParent = state.ParentWorld;
+            if (rebaseShift != Vector3.Zero)
+            {
+                previousParent.M41 -= rebaseShift.X;
+                previousParent.M42 -= rebaseShift.Y;
+                previousParent.M43 -= rebaseShift.Z;
+            }
+
+            if (!Matrix4x4.Invert(previousParent, out var inversePrevious))
             {
                 _parentCarryStates[element.Id] = new ParentCarryState { ParentWorld = parentWorld, HasParentWorld = true };
                 return;

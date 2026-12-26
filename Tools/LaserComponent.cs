@@ -39,6 +39,14 @@ public sealed class LaserComponent : ComponentBase
     public bool UseCameraOnDesktop { get; set; } = true;
     public bool UseHandInXr { get; set; } = true;
 
+    /// <summary>
+    /// Also cast from the tracked left hand in XR and draw its beam. The
+    /// right-hand ray stays the primary <see cref="Hit"/> (tools and grabbers
+    /// keep their existing semantics); the left ray is exposed separately as
+    /// <see cref="LeftHit"/>. Menus and dual-hand pointing can read both.
+    /// </summary>
+    public bool UseBothHandsInXr { get; set; }
+
     public override string Name => "Laser";
     public override string Description => "Ray, hit information and beam visual";
 
@@ -49,6 +57,15 @@ public sealed class LaserComponent : ComponentBase
     public Vector3 Origin { get; private set; }
     public Vector3 Direction { get; private set; } = -Vector3.UnitZ;
     public Vector3 End { get; private set; }
+
+    /// <summary>Left-hand ray result when <see cref="UseBothHandsInXr"/> is on
+    /// and XR is active. Cleared otherwise. The primary <see cref="Hit"/> stays
+    /// the right hand so single-hand tools and grabbers keep their behavior.</summary>
+    public ToolHit LeftHit { get; private set; }
+    public bool HasLeftHit => LeftHit.HasHit;
+    public Vector3 LeftOrigin { get; private set; }
+    public Vector3 LeftDirection { get; private set; } = -Vector3.UnitZ;
+    public Vector3 LeftEnd { get; private set; }
 
     /// <summary>The transient beam element, for tests and debug UI.</summary>
     public IWorldElement? Beam => _beam;
@@ -63,6 +80,9 @@ public sealed class LaserComponent : ComponentBase
     private IWorldElement? _beam;
     private MeshComponent? _beamMesh;
     private MaterialComponent? _beamMaterial;
+    private IWorldElement? _leftBeam;
+    private MeshComponent? _leftBeamMesh;
+    private MaterialComponent? _leftBeamMaterial;
 
     private bool _hasXr;
     private float _rigScanTimer;
@@ -84,9 +104,16 @@ public sealed class LaserComponent : ComponentBase
             _owner?.RemoveChild(_beam);
             _beam = null;
         }
+        if (_leftBeam != null)
+        {
+            _owner?.RemoveChild(_leftBeam);
+            _leftBeam = null;
+        }
 
         _beamMesh = null;
         _beamMaterial = null;
+        _leftBeamMesh = null;
+        _leftBeamMaterial = null;
         _root = null;
         _owner = null;
         _physics = null;
@@ -115,7 +142,9 @@ public sealed class LaserComponent : ComponentBase
         if (originElement == null)
         {
             Hit = default;
-            HideBeam();
+            LeftHit = default;
+            HideBeam(_beam);
+            HideBeam(_leftBeam);
             return;
         }
 
@@ -128,7 +157,29 @@ public sealed class LaserComponent : ComponentBase
         Hit = Cast(origin, direction, length, ref end);
         End = end;
 
-        UpdateBeam(origin, end);
+        UpdateBeam(_beam, _beamMesh, _beamMaterial, origin, end);
+
+        // XR can carry a second laser on the left hand. It is a distinct ray
+        // with its own beam; the primary Hit stays the right hand so existing
+        // tools and grabbers keep one authoritative ray.
+        if (UseBothHandsInXr && _hasXr && UseHandInXr && _leftHand != null &&
+            !ReferenceEquals(_leftHand, originElement))
+        {
+            var (leftOrigin, leftDirection, _) = ToolAim.PoseOf(_leftHand.WorldTransform);
+            LeftOrigin = leftOrigin;
+            LeftDirection = leftDirection;
+            var leftEnd = leftOrigin + leftDirection * length;
+            LeftHit = Cast(leftOrigin, leftDirection, length, ref leftEnd);
+            LeftEnd = leftEnd;
+
+            EnsureLeftBeam();
+            UpdateBeam(_leftBeam, _leftBeamMesh, _leftBeamMaterial, leftOrigin, leftEnd);
+        }
+        else
+        {
+            LeftHit = default;
+            HideBeam(_leftBeam);
+        }
     }
 
     private bool _beamEnabled()
@@ -136,7 +187,9 @@ public sealed class LaserComponent : ComponentBase
         if (!Enabled || _owner == null)
         {
             Hit = default;
-            HideBeam();
+            LeftHit = default;
+            HideBeam(_beam);
+            HideBeam(_leftBeam);
             return false;
         }
 
@@ -152,8 +205,13 @@ public sealed class LaserComponent : ComponentBase
             return _owner?.GetRoot().FindChildByNameRecursive(OriginElementName);
         }
 
-        if (_hasXr && UseHandInXr && _rightHand != null)
-            return _rightHand;
+        if (_hasXr && UseHandInXr)
+        {
+            if (_rightHand != null)
+                return _rightHand;
+            if (UseBothHandsInXr && _leftHand != null)
+                return _leftHand;
+        }
 
         if (!_hasXr && UseCameraOnDesktop && _owner != null)
             return ToolAim.FindCamera(_owner);
@@ -224,10 +282,24 @@ public sealed class LaserComponent : ComponentBase
         if (_owner == null || _beam != null)
             return;
 
-        var beam = new Element("LaserBeam");
+        _beam = CreateBeamElement("LaserBeam", out _beamMesh, out _beamMaterial);
+    }
+
+    private void EnsureLeftBeam()
+    {
+        if (_owner == null || _leftBeam != null)
+            return;
+
+        _leftBeam = CreateBeamElement("LaserBeamLeft", out _leftBeamMesh, out _leftBeamMaterial);
+    }
+
+    private IWorldElement CreateBeamElement(
+        string name, out MeshComponent mesh, out MaterialComponent material)
+    {
+        var beam = new Element(name);
         beam.AddComponent(new NonPersistentComponent());
 
-        _beamMesh = new MeshComponent
+        mesh = new MeshComponent
         {
             Name = "BeamMesh",
             Shape = MeshShape.Cylinder,
@@ -235,10 +307,10 @@ public sealed class LaserComponent : ComponentBase
             Height = 1f,
             Depth = Radius * 2f,
         };
-        beam.AddComponent(_beamMesh);
+        beam.AddComponent(mesh);
         beam.AddComponent(new MeshRendererComponent { MeshTargetName = "BeamMesh" });
 
-        _beamMaterial = new MaterialComponent
+        material = new MaterialComponent
         {
             R = ColorR,
             G = ColorG,
@@ -250,28 +322,30 @@ public sealed class LaserComponent : ComponentBase
             EmissionB = ColorB,
             EmissionEnergy = 1f,
         };
-        beam.AddComponent(_beamMaterial);
+        beam.AddComponent(material);
 
         beam.Active = false;
-        _owner.AddChild(beam);
-        _beam = beam;
+        _owner!.AddChild(beam);
+        return beam;
     }
 
-    private void UpdateBeam(Vector3 start, Vector3 end)
+    private void UpdateBeam(
+        IWorldElement? beam, MeshComponent? mesh, MaterialComponent? material,
+        Vector3 start, Vector3 end)
     {
-        if (_beam == null || _beamMesh == null || _beamMaterial == null)
+        if (beam == null || mesh == null || material == null)
             return;
 
         var delta = end - start;
         float length = delta.Length();
         if (!ShowBeam || length < 1e-4f)
         {
-            HideBeam();
+            HideBeam(beam);
             return;
         }
 
-        _beam.Active = true;
-        ApplyBeamStyle();
+        beam.Active = true;
+        ApplyBeamStyle(mesh, material);
 
         var direction = Vector3.Normalize(delta);
         var rotation = ShortestArc(Vector3.UnitY, direction);
@@ -285,35 +359,32 @@ public sealed class LaserComponent : ComponentBase
 
         var local = world * inverse;
         if (Matrix4x4.Decompose(local, out var scale, out var localRotation, out var localPosition))
-            _beam.LocalTransform = new TRS(localPosition, localRotation, scale);
+            beam.LocalTransform = new TRS(localPosition, localRotation, scale);
     }
 
-    private void ApplyBeamStyle()
+    private void ApplyBeamStyle(MeshComponent mesh, MaterialComponent material)
     {
-        if (_beamMesh == null || _beamMaterial == null)
-            return;
-
         float width = MathF.Max(0.001f, Radius * 2f);
-        if (MathF.Abs(_beamMesh.Width - width) > 1e-4f)
+        if (MathF.Abs(mesh.Width - width) > 1e-4f)
         {
-            _beamMesh.Width = width;
-            _beamMesh.Depth = width;
+            mesh.Width = width;
+            mesh.Depth = width;
         }
 
-        if (MathF.Abs(_beamMaterial.R - ColorR) > 1e-4f) _beamMaterial.R = ColorR;
-        if (MathF.Abs(_beamMaterial.G - ColorG) > 1e-4f) _beamMaterial.G = ColorG;
-        if (MathF.Abs(_beamMaterial.B - ColorB) > 1e-4f) _beamMaterial.B = ColorB;
-        if (MathF.Abs(_beamMaterial.A - ColorA) > 1e-4f) _beamMaterial.A = ColorA;
+        if (MathF.Abs(material.R - ColorR) > 1e-4f) material.R = ColorR;
+        if (MathF.Abs(material.G - ColorG) > 1e-4f) material.G = ColorG;
+        if (MathF.Abs(material.B - ColorB) > 1e-4f) material.B = ColorB;
+        if (MathF.Abs(material.A - ColorA) > 1e-4f) material.A = ColorA;
 
-        if (MathF.Abs(_beamMaterial.EmissionR - ColorR) > 1e-4f) _beamMaterial.EmissionR = ColorR;
-        if (MathF.Abs(_beamMaterial.EmissionG - ColorG) > 1e-4f) _beamMaterial.EmissionG = ColorG;
-        if (MathF.Abs(_beamMaterial.EmissionB - ColorB) > 1e-4f) _beamMaterial.EmissionB = ColorB;
+        if (MathF.Abs(material.EmissionR - ColorR) > 1e-4f) material.EmissionR = ColorR;
+        if (MathF.Abs(material.EmissionG - ColorG) > 1e-4f) material.EmissionG = ColorG;
+        if (MathF.Abs(material.EmissionB - ColorB) > 1e-4f) material.EmissionB = ColorB;
     }
 
-    private void HideBeam()
+    private static void HideBeam(IWorldElement? beam)
     {
-        if (_beam != null)
-            _beam.Active = false;
+        if (beam != null)
+            beam.Active = false;
     }
 
     /// <summary>Shortest-arc rotation from one unit vector to another.</summary>
@@ -355,6 +426,8 @@ public sealed class LaserComponent : ComponentBase
         inspector.String("Origin Element", () => OriginElementName, v => OriginElementName = v);
         inspector.Bool("Camera On Desktop", () => UseCameraOnDesktop, v => UseCameraOnDesktop = v);
         inspector.Bool("Hand In XR", () => UseHandInXr, v => UseHandInXr = v);
+        inspector.Bool("Both Hands In XR", () => UseBothHandsInXr, v => UseBothHandsInXr = v);
         inspector.ReadOnly("Hit", Hit.HasHit ? Hit.Element?.Name ?? "(body)" : "(none)");
+        inspector.ReadOnly("Left Hit", LeftHit.HasHit ? LeftHit.Element?.Name ?? "(body)" : "(none)");
     }
 }

@@ -133,6 +133,8 @@ public sealed class ToolComponent : ComponentBase
 
         actions.BindButton("ToolRedo", InputKey.R);
         actions.AddButton("ToolRedo", GamepadButton.X);
+        // The XR face buttons (B/Y) stay free for the game: EcoVR uses them to
+        // open its radial menu at the hand that pressed them.
 
         actions.Attach(_input);
         _actions = actions;

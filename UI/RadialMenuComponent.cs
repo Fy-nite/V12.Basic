@@ -60,10 +60,17 @@ namespace V12.Basic.UI
         public static RadialMenuComponent? ActiveMenu { get; private set; }
 
         private static int _openMenus;
+        private static int _visibleMenus;
+        private bool _visibleCounted;
 
         /// <summary>True while any radial menu is open. Input add-ons use it so a
         /// second hold does not open a different wheel on top.</summary>
         public static bool IsAnyOpen => _openMenus > 0;
+
+        /// <summary>True while any radial menu is on screen, including its close
+        /// animation. Input handlers use it so the click that confirms a sector
+        /// does not also reach the tool or grabber under the pointer.</summary>
+        public static bool AnyVisible => _visibleMenus > 0;
 
         public override string Name => "Radial Menu";
         public override string Description => "Reusable radial menu with no built-in input";
@@ -220,7 +227,7 @@ namespace V12.Basic.UI
             _openMenus++;
             ActiveMenu = this;
             SelectedIndex = ClampIndex(SelectedIndex);
-            _root.Active = true;
+            SetRootActive(true);
 
             if (AnimateScale && OpenAnimationDuration > 0.001f)
             {
@@ -276,7 +283,7 @@ namespace V12.Basic.UI
                     _animClosing = false;
                     _animScale = 1f;
                     ApplyLayoutScale(1f);
-                    _root.Active = false;
+                    SetRootActive(false);
                 }
             }
 
@@ -286,6 +293,43 @@ namespace V12.Basic.UI
         }
 
         void IRadialMenu.Close() => Close();
+
+        /// <summary>Shows/hides the built tree and keeps <see cref="AnyVisible"/>
+        /// in lockstep with the root's active state (including the close
+        /// animation).</summary>
+        private void SetRootActive(bool active)
+        {
+            if (_root == null)
+                return;
+
+            _root.Active = active;
+            if (active && !_visibleCounted)
+            {
+                _visibleCounted = true;
+                _visibleMenus++;
+            }
+            else if (!active && _visibleCounted)
+            {
+                _visibleCounted = false;
+                _visibleMenus = Math.Max(0, _visibleMenus - 1);
+            }
+        }
+
+        public override void OnDetach(IWorldElement worldElement)
+        {
+            // A menu torn down while open must not leave the static "any wheel
+            // is open/visible" counters latched for the rest of the session.
+            if (IsOpen)
+            {
+                IsOpen = false;
+                _openMenus = Math.Max(0, _openMenus - 1);
+                if (ReferenceEquals(ActiveMenu, this))
+                    ActiveMenu = null;
+            }
+
+            SetRootActive(false);
+            base.OnDetach(worldElement);
+        }
 
         public void Confirm()
         {
@@ -357,7 +401,7 @@ namespace V12.Basic.UI
                     {
                         _animClosing = false;
                         _animScale = 1f;
-                        if (_root != null) _root.Active = false;
+                        SetRootActive(false);
                     }
                     else
                     {
@@ -369,6 +413,12 @@ namespace V12.Basic.UI
                 }
             }
         }
+
+        // The authored style constants (150x48 centre, 16px icons, 8/9px padding,
+        // 6px item corners) are sized for the default 340 ring. Larger wheels —
+        // e.g. a high-resolution world canvas in VR — scale those constants with
+        // the ring so only RingSize and the font/item properties need scaling.
+        private const float AuthoredRingSize = 340f;
 
         /// <summary>
         /// Resize/reposition the built tree for the current animation scale.
@@ -382,6 +432,7 @@ namespace V12.Basic.UI
             scale = Math.Clamp(scale, 0.02f, 2f);
             float ring = RingSize * scale;
             float half = ring * 0.5f;
+            float density = RingSize / AuthoredRingSize;
 
             _rootRect.Width = ring;
             _rootRect.Height = ring;
@@ -401,8 +452,8 @@ namespace V12.Basic.UI
 
             if (_centre != null && _centreRect != null)
             {
-                float cw = 150f * scale;
-                float ch = 48f * scale;
+                float cw = 150f * density * scale;
+                float ch = 48f * density * scale;
                 _centreRect.Width = cw;
                 _centreRect.Height = ch;
                 _centreRect.OffsetX = (ring - cw) * 0.5f;
@@ -415,7 +466,7 @@ namespace V12.Basic.UI
                     _centreLayout.MinHeight = ch;
                 }
                 if (_centreColumnLayout != null)
-                    _centreColumnLayout.Spacing = 1f * scale;
+                    _centreColumnLayout.Spacing = 1f * density * scale;
                 if (_centreTitle != null)
                     _centreTitle.FontSize = CentreTitleFontSize * scale;
                 if (_centreHint != null)
@@ -448,12 +499,12 @@ namespace V12.Basic.UI
                 rect.Height = itemH;
                 rect.OffsetX = cx - itemW * 0.5f;
                 rect.OffsetY = cy - itemH * 0.5f;
-                rect.CornerRadius = 6f * scale;
+                rect.CornerRadius = 6f * density * scale;
 
                 if (i < _itemRowLayouts.Count)
                 {
-                    _itemRowLayouts[i].Spacing = 8f * scale;
-                    _itemRowLayouts[i].Padding = 9f * scale;
+                    _itemRowLayouts[i].Spacing = 8f * density * scale;
+                    _itemRowLayouts[i].Padding = 9f * density * scale;
                 }
                 if (i < _itemRowSizes.Count)
                 {
@@ -466,11 +517,11 @@ namespace V12.Basic.UI
                 if (i < _itemLabels.Count)
                     _itemLabels[i].FontSize = ItemFontSize * scale;
                 if (i < _itemIcons.Count && _itemIcons[i] is { } icon)
-                    icon.Size = 16f * scale;
+                    icon.Size = 16f * density * scale;
                 if (i < _itemIconSizes.Count && _itemIconSizes[i] is { } iconSize)
                 {
-                    iconSize.PreferredWidth = 16f * scale;
-                    iconSize.MinWidth = 16f * scale;
+                    iconSize.PreferredWidth = 16f * density * scale;
+                    iconSize.MinWidth = 16f * density * scale;
                 }
             }
         }
@@ -587,27 +638,31 @@ namespace V12.Basic.UI
                 root.AddChild(pieElement);
             }
 
+            float centreDensity = RingSize / AuthoredRingSize;
+            float centreWidth = 150f * centreDensity;
+            float centreHeight = 48f * centreDensity;
+
             _centre = new Element("RadialCentre");
             _centreRect = new RectComponent
             {
                 Absolute = true,
-                Width = 150f,
-                Height = 48f,
-                OffsetX = (RingSize - 150f) * 0.5f,
-                OffsetY = (RingSize - 48f) * 0.5f,
+                Width = centreWidth,
+                Height = centreHeight,
+                OffsetX = (RingSize - centreWidth) * 0.5f,
+                OffsetY = (RingSize - centreHeight) * 0.5f,
                 BackgroundColor = "#00000000",
             };
             _centre.AddComponent(_centreRect);
 
             var centreColumn = new Element("RadialCentreColumn");
-            _centreColumnLayout = new VLayoutComponent { Spacing = 1f, Padding = 0f };
+            _centreColumnLayout = new VLayoutComponent { Spacing = 1f * centreDensity, Padding = 0f };
             centreColumn.AddComponent(_centreColumnLayout);
             _centreLayout = new LayoutElementComponent
             {
-                PreferredWidth = 150f,
-                MinWidth = 150f,
-                PreferredHeight = 48f,
-                MinHeight = 48f,
+                PreferredWidth = centreWidth,
+                MinWidth = centreWidth,
+                PreferredHeight = centreHeight,
+                MinHeight = centreHeight,
             };
             centreColumn.AddComponent(_centreLayout);
             // Center the title/hint pair inside the pie hole.

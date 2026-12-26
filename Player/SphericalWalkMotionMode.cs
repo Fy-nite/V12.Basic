@@ -88,12 +88,6 @@ public sealed class SphericalWalkMotionMode : IPlayerMotionMode
                 _forward, Quaternion.CreateFromAxisAngle(up, yawDelta));
         }
 
-        // XR sets a movement yaw from the headset. It is a world yaw, so project
-        // the matching world direction onto the surface rather than carrying a
-        // heading the headset did not ask for.
-        if (body.HasMovementYaw)
-            _forward = GravityUp.ForwardFromYaw(body.MovementYaw, up);
-
         var forward = _forward - up * Vector3.Dot(_forward, up);
         forward = forward.LengthSquared() > 1e-6f
             ? Vector3.Normalize(forward)
@@ -102,7 +96,23 @@ public sealed class SphericalWalkMotionMode : IPlayerMotionMode
 
         var right = GravityUp.Right(forward, up);
 
-        var move = right * intent.Move.X + forward * intent.Move.Y;
+        // XR sets a movement yaw from the headset. It is only the stick's
+        // movement basis: project that world direction onto the surface for
+        // the input vector, never into the body heading. Overwriting _forward
+        // made the body chase the head around the XR origin every frame, so
+        // looking sideways accelerated the view in that direction.
+        Vector3 moveForward = forward;
+        if (body.HasMovementYaw)
+        {
+            moveForward = GravityUp.ForwardFromYaw(body.MovementYaw, up);
+            moveForward -= up * Vector3.Dot(moveForward, up);
+            moveForward = moveForward.LengthSquared() > 1e-6f
+                ? Vector3.Normalize(moveForward)
+                : forward;
+        }
+        var moveRight = GravityUp.Right(moveForward, up);
+
+        var move = moveRight * intent.Move.X + moveForward * intent.Move.Y;
         if (move.LengthSquared() > 1f)
             move = Vector3.Normalize(move);
 
