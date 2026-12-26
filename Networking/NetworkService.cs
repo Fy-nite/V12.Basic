@@ -352,10 +352,6 @@ namespace V12.Basic.Networking
         public bool ReleaseSimulatingUser(IWorldElement element)
             => _link?.ReleaseSimulatingUser(element) == true;
 
-        /// <summary>Client: ask the host to re-centre the shared floating-origin bubble.</summary>
-        public bool RequestOriginRebase(Vector3 shift)
-            => _link?.RequestOriginRebase(shift) == true;
-
         public bool SendVoice(ReadOnlySpan<byte> packet)
             => _link?.SendVoice(packet) == true;
 
