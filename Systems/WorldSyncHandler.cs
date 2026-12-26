@@ -97,8 +97,33 @@ public class WorldSyncHandler
             // code can't cross the wire — without this every sync wipes
             // ButtonComponent.OnPressed on the replaced world.
             var liveRefs = CollectLiveMembers(oldServerWorld);
+            var localOnly = new List<PreservedLocal>();
+            foreach (var rootEl in oldServerWorld.Root.ToArray())
+                CollectLocalOnly(rootEl, new List<string>(), localOnly);
+
+            // Detach preserved local-only subtrees before tearing down the
+            // discarded old tree; they are re-attached after the replace.
+            foreach (var preserved in localOnly)
+            {
+                if (preserved.Element.Parent != null)
+                    preserved.Element.Parent.RemoveChild(preserved.Element);
+                else
+                    oldServerWorld.RemoveElement(preserved.Element);
+            }
+
+            oldServerWorld.DetachAll();
             oldServerWorld.ReplaceFrom(worldToUse);
             selected = oldServerWorld;
+
+            foreach (var preserved in localOnly)
+            {
+                var parent = ResolveLocalOnlyParent(selected, preserved.ParentPath);
+                if (parent != null)
+                    parent.AddChild(preserved.Element);
+                else
+                    selected.AddElement(preserved.Element);
+            }
+
             RestoreLiveMembers(selected, liveRefs);
         }
         else
@@ -129,6 +154,45 @@ public class WorldSyncHandler
         public string CompType = "";
         public string PropName = "";
         public object? Value;
+    }
+
+    private sealed class PreservedLocal
+    {
+        public IWorldElement Element { get; }
+        public string[] ParentPath { get; }
+
+        public PreservedLocal(IWorldElement element, string[] parentPath)
+        {
+            Element = element;
+            ParentPath = parentPath;
+        }
+    }
+
+    private static void CollectLocalOnly(IWorldElement element, List<string> path, List<PreservedLocal> output)
+    {
+        if (LocalOnlyComponent.IsExcludedFromSync(element))
+        {
+            output.Add(new PreservedLocal(element, path.ToArray()));
+            return;
+        }
+
+        path.Add(element.Name ?? "");
+        foreach (var child in element.Children)
+            CollectLocalOnly(child, path, output);
+        path.RemoveAt(path.Count - 1);
+    }
+
+    private static IWorldElement? ResolveLocalOnlyParent(World world, string[] parentPath)
+    {
+        IWorldElement? current = null;
+        foreach (var segment in parentPath)
+        {
+            var siblings = current?.Children ?? world.Root;
+            current = siblings.FirstOrDefault(e =>
+                string.Equals(e.Name, segment, StringComparison.OrdinalIgnoreCase));
+            if (current == null) return null;
+        }
+        return current;
     }
 
     private static Dictionary<long, List<LiveMember>> CollectLiveMembers(World? world)
