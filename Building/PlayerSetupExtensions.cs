@@ -41,8 +41,36 @@ namespace V12.Basic.Building
             player.AddPhysics(kinematic: false);
             player.AddMesh(MeshShape.Capsule, radius * 2f, height, radius * 2f);
 
+            // The player body's physics mask is independent of focus from here on:
+            // stamp the focused world's mask once at spawn (so a persistent player
+            // collides with the world it enters) and leave it alone afterwards.
+            // Game code changes it explicitly through SetPlayerPhysicsMask or by
+            // writing PhysicsBodyComponent.CollisionMask.
+            if (GameRoot.Instance is { } root &&
+                root.FindWorldSession(root.SelectedWorld) is { PhysicsMask: not 0u } selectedSession)
+            {
+                player.GetComponent<PhysicsBodyComponent>()!.CollisionMask = selectedSession.PhysicsMask;
+            }
+
             world.AddElement(player);
             return player;
         }
+
+        /// <summary>
+        /// Change the local player's physics collision mask at runtime (for
+        /// example when a doorway swaps the player into a room world's mask).
+        /// Metadata-only: the existing body is kept and its mask updated on the
+        /// next physics tick. Returns false when the root has no player body.
+        /// </summary>
+        public static bool SetPlayerPhysicsMask(this GameRoot root, uint mask)
+        {
+            if (root?.Player?.GetComponent<PhysicsBodyComponent>() is not { } body) return false;
+            body.CollisionMask = mask == 0u ? ~0u : mask;
+            return true;
+        }
+
+        /// <summary>The local player's current collision mask override (0 when none was set).</summary>
+        public static uint GetPlayerPhysicsMask(this GameRoot root)
+            => root?.Player?.GetComponent<PhysicsBodyComponent>()?.CollisionMask ?? 0u;
     }
 }

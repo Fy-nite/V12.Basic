@@ -41,6 +41,11 @@ namespace V12.Core.Systems
 
         private readonly Dictionary<World, OriginState> _originStates = new();
 
+        /// <summary>Worlds whose bodies were synced on the previous tick. A world
+        /// that drops out of that set (paused, hidden, non-ticking) has its bodies
+        /// released so it stops colliding with the worlds that are still running.</summary>
+        private readonly HashSet<World> _syncedWorlds = new();
+
         public PhysicsLocomotionSystem(GameRoot gameRoot)
         {
             _gameRoot = gameRoot;
@@ -78,8 +83,12 @@ namespace V12.Core.Systems
             // Process every hydrated session. A client's world is not in
             // ActiveWorlds, but it still needs bodies: dynamic ones for the
             // elements it simulates, kinematic followers for everything else.
+            // Every physics backend is shared by all worlds, so a world that is
+            // not in the processed set must not leave bodies behind: they would
+            // keep colliding with the worlds that are still running.
             using (V12Profiler.BeginZone("Physics.Locomotion.SyncWorlds", V12Profiler.Colors.Physics))
             {
+                var processed = new List<World>();
                 foreach (var session in _gameRoot.WorldManager.Sessions)
                 {
                     if (!session.Applied.Hydrated) continue;
@@ -93,8 +102,62 @@ namespace V12.Core.Systems
                     var world = session.World;
                     if (!world.TickingEnabled) continue;
                     ProcessWorld(world, session, deltaTime);
+                    processed.Add(world);
                 }
+
+                foreach (var world in _syncedWorlds)
+                {
+                    if (processed.Contains(world)) continue;
+                    DestroyWorldBodies(world);
+                }
+
+                _syncedWorlds.Clear();
+                foreach (var world in processed)
+                    _syncedWorlds.Add(world);
             }
+        }
+
+        /// <summary>
+        /// A world that stopped being processed (paused, hidden with
+        /// <see cref="HiddenWorldPolicy.Paused"/>, non-ticking, or a replica world
+        /// with remote simulation off) releases its bodies. They are recreated from
+        /// the element poses when the world is processed again, so a dynamic body
+        /// never drifts under gravity while its world is frozen.
+        /// </summary>
+        private void DestroyWorldBodies(World world)
+        {
+            if (_physics == null) return;
+
+            foreach (var element in world.Enumerate())
+            {
+                var bodyComp = element.GetComponent<PhysicsBodyComponent>();
+                if (bodyComp == null || bodyComp.Body == null) continue;
+
+                _physics.DestroyBody(bodyComp.Body);
+                bodyComp.Body = null;
+                _airStates.Remove(element.Id);
+                _parentCarryStates.Remove(element.Id);
+            }
+        }
+
+        /// <summary>
+        /// The collision mask a body in <paramref name="session"/> gets: the
+        /// component override when set, otherwise the session's world mask. 0
+        /// means unrestricted, matching the legacy backend default.
+        /// </summary>
+        private static uint EffectiveMask(PhysicsBodyComponent bodyComp, WorldSession session)
+        {
+            uint mask = bodyComp.CollisionMask != 0u ? bodyComp.CollisionMask : session.PhysicsMask;
+            return mask == 0u ? ~0u : mask;
+        }
+
+        /// <summary>Apply a mask change in place; no body or shape is rebuilt.</summary>
+        private void ApplyMask(PhysicsBodyComponent bodyComp, WorldSession session)
+        {
+            if (bodyComp.Body == null || _physics == null) return;
+            uint mask = EffectiveMask(bodyComp, session);
+            if (bodyComp.Body.CollisionMask == mask) return;
+            _physics.SetCollisionMask(bodyComp.Body, mask);
         }
 
         private void ProcessWorld(World world, WorldSession session, float deltaTime)
@@ -198,12 +261,14 @@ namespace V12.Core.Systems
                             gravityScale: bodyComp.GravityScale);
                         if (shape == MeshShape.Custom)
                             ApplyMeshCollider(ref desc, element, meshCollider);
+                        desc.CollisionMask = EffectiveMask(bodyComp, session);
                         bodyComp.Body = _physics.CreateBody(desc);
                     }
                     else
                     {
                         bodyComp.Body.Position = trans;
                         bodyComp.Body.Rotation = rot;
+                        ApplyMask(bodyComp, session);
                     }
                     continue;
                 }
@@ -246,12 +311,14 @@ namespace V12.Core.Systems
                             gravityScale: 0f);
                         if (shape == MeshShape.Custom)
                             ApplyMeshCollider(ref desc, element, meshCollider);
+                        desc.CollisionMask = EffectiveMask(bodyComp, session);
                         bodyComp.Body = _physics.CreateBody(desc);
                     }
                     else
                     {
                         bodyComp.Body.Position = posePosition;
                         bodyComp.Body.Rotation = poseRotation;
+                        ApplyMask(bodyComp, session);
                     }
 
                     continue;
@@ -285,6 +352,7 @@ namespace V12.Core.Systems
                         groundProbeDistance: bodyComp.GroundProbeDistance);
                     if (shape == MeshShape.Custom)
                         ApplyMeshCollider(ref desc, element, meshCollider);
+                    desc.CollisionMask = EffectiveMask(bodyComp, session);
                     bodyComp.Body = _physics.CreateBody(desc);
                     bodyComp.ApplyPendingVelocity();
                     // New backend body: record the parent's current world on the
@@ -304,6 +372,9 @@ namespace V12.Core.Systems
 
                 if (bodyComp.Body == null)
                     continue;
+
+                // Mask edits (component override or session mask) apply in place.
+                ApplyMask(bodyComp, session);
 
                 if (bodyType == PhysicsBodyType.Character)
                 {

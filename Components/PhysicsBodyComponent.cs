@@ -35,6 +35,15 @@ namespace V12.Basic.Components
         public IPhysicsBody? Body { get; set; }
 
         /// <summary>
+        /// Collision mask override for this body. 0 (the default) inherits the
+        /// owning world session's <see cref="WorldSession.PhysicsMask"/>; a non-zero
+        /// value replaces it and is applied at runtime (metadata only, no body
+        /// rebuild). Runtime state, not saved or replicated.
+        /// </summary>
+        [BsonIgnore]
+        public uint CollisionMask { get; set; }
+
+        /// <summary>
         /// Generic physics mode. Set <see cref="PhysicsBodyType.Character"/> for a
         /// move-and-slide controller; gameplay code then drives it by writing
         /// <see cref="LinearVelocity"/> each tick.

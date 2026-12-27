@@ -170,7 +170,13 @@ namespace V12.Basic.Player
             var desc = new PhysicsBodyDesc(
                 point, Quaternion.Identity, MeshShape.Sphere,
                 new Vector3(AnchorRadius * 2f), 0f, PhysicsBodyType.Kinematic,
-                gravityScale: 0f, canSleep: false);
+                gravityScale: 0f, canSleep: false)
+            {
+                // The anchor is a kinematic helper of the grabbed body: give it
+                // the same collision mask the player body has, or a mask swap
+                // (doorway) would leave the anchor in a different collision world.
+                CollisionMask = _physics!.Body!.CollisionMask,
+            };
             _anchorBody = _backend!.CreateBody(desc);
             if (_anchorBody == null) return false;
 
@@ -217,6 +223,8 @@ namespace V12.Basic.Player
             }
 
             _anchorBody.Position = AnchorPoint;
+            if (_anchorBody.CollisionMask != body.CollisionMask)
+                _backend!.SetCollisionMask(_anchorBody, body.CollisionMask);
 
             var localA = LocalOffset(body, handWorld);
             _backend!.UpdateBallSocketServo(_constraint, localA, Vector3.Zero);
