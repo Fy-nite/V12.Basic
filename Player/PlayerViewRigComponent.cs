@@ -376,9 +376,25 @@ public sealed class PlayerViewRigComponent : ComponentBase
 
         // Children layout: the body element is the player, and the camera/XR
         // origin are its children, so their poses are already relative to it.
-        // Nothing to write; the body's own transform carries the tree.
+        // The XR origin is the exception: room-scale physical travel must not
+        // be applied twice (once through the body's tracked offset and again
+        // by the tracked room offset), so keep the play-space origin recentred
+        // horizontally under the head, directly above the body. This is the
+        // tree-layout counterpart of the headOffset subtraction below.
         if (ChildrenFollow)
+        {
+            if (_xrRoot is not null)
+            {
+                Vector3 headLocal = _isXr && _head is not null
+                    ? _head.LocalTransform.Position
+                    : Vector3.Zero;
+                TRS xrLocal = _xrRoot.LocalTransform;
+                _xrRoot.LocalTransform = new TRS(
+                    new Vector3(-headLocal.X, -FloorOffset, -headLocal.Z),
+                    xrLocal.Rotation, xrLocal.Scale);
+            }
             return;
+        }
 
         using var _zone = V12Profiler.BeginZone("Physics.PlayerViewRig.SyncFollow", V12Profiler.Colors.Physics);
 
